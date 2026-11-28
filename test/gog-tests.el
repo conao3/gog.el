@@ -166,11 +166,11 @@
               (with-current-buffer (gog-tests--search '("you@example.com"))
                 (goto-char (point-min))
                 (forward-line 1)
-                (prog1 (let ((thread (tabulated-list-get-id)))
+                (prog1 (let ((thread (gog-mail--current-thread)))
                          (list (rfc2047-decode-string (gog-mail-thread-subject thread))
                                (gog-mail--visible-labels thread)))
                   (kill-buffer))))
-            '("こんにちは" "inbox Projects"))))
+            '("こんにちは" "Projects"))))
 
 (cort-deftest gog-mail/search-arguments
   '((:equal (gog-tests--with-fake dir
@@ -185,7 +185,7 @@
                 (goto-char (point-min))
                 (gog-mail-toggle-unread)
                 (vow-wait (vow-delay 0.3) 10)
-                (prog1 (list (gog-mail-thread-labels (tabulated-list-get-id))
+                (prog1 (list (gog-mail-thread-labels (gog-mail--current-thread))
                              (car (last (gog-tests--calls dir))))
                   (kill-buffer))))
             '(("INBOX")
