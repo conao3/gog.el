@@ -140,7 +140,9 @@
 (cort-deftest gog-mail/short-from
   '((:equal (gog-mail--short-from "Friend <friend@example.com>") "Friend")
     (:equal (gog-mail--short-from "\"Team\" <team@example.org>") "Team")
-    (:equal (gog-mail--short-from "friend@example.com") "friend@example.com")))
+    (:equal (gog-mail--short-from "friend@example.com") "friend@example.com")
+    (:equal (gog-mail--short-from "経理 <keiri@example.org>") "経理")
+    (:equal (gog-mail--short-from "=?UTF-8?B?57WM55CG?= <keiri@example.org>") "経理")))
 
 (cort-deftest gog-mail/search
   '((:equal (gog-tests--with-fake dir
@@ -282,6 +284,10 @@
                     ((name . "Subject") (value . "Hi")))
                   "you@example.com" nil))
             "friend@example.com")))
+
+(cort-deftest gog-mail/addresses
+  '((:equal (gog-mail--addresses "山田 太郎 <yamada@example.org>, friend@example.com" nil)
+            '(("yamada@example.org" . "山田 太郎") ("friend@example.com")))))
 
 (cort-deftest gog-mail/quote
   '((:equal (gog-mail-quote gog-tests--headers "Hello\n\nBye\n")

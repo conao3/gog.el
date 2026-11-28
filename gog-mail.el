@@ -142,14 +142,27 @@ a list of (ACCOUNT . NEXT-PAGE-TOKEN)."
           (nreverse errors)
           (nreverse tokens))))
 
+(defun gog-mail-parse-addresses (value)
+  "Return the addresses in the header VALUE as (ADDRESS . NAME) pairs.
+NAME is nil when the address has no display name.  Unquoted names
+with non-ASCII characters are kept."
+  (let ((decoded (rfc2047-decode-string value)))
+    (mapcar (lambda (pair)
+              (if (and (cdr pair) (not (string-empty-p (cdr pair))))
+                  pair
+                (let ((name (and (string-match
+                                  (concat "\\(?:\\`\\|,\\)[ \t]*\\([^,<>\"]*[^,<>\" \t]\\)[ \t]*<"
+                                          (regexp-quote (car pair)) ">")
+                                  decoded)
+                                 (match-string 1 decoded))))
+                  (cons (car pair) name))))
+            (ignore-errors (mail-header-parse-addresses decoded)))))
+
 (defun gog-mail--short-from (from)
   "Return the display name of the From header FROM, or its address."
-  (let* ((decoded (rfc2047-decode-string from))
-         (parsed (ignore-errors (mail-header-parse-address decoded))))
+  (let ((pair (car (gog-mail-parse-addresses from))))
     (string-trim
-     (or (and parsed (cdr parsed) (not (string-empty-p (cdr parsed))) (cdr parsed))
-         (and parsed (car parsed))
-         decoded)
+     (or (cdr pair) (car pair) (rfc2047-decode-string from))
      "[\" ]+" "[\" ]+")))
 
 (defun gog-mail--label-name (account id)
@@ -827,8 +840,7 @@ The message is never sent.
 (defun gog-mail--addresses (&rest values)
   "Return the addresses in the header VALUES as (ADDRESS . NAME) pairs.
 Nil values are skipped."
-  (mapcan (lambda (value)
-            (and value (mail-header-parse-addresses value)))
+  (mapcan (lambda (value) (and value (gog-mail-parse-addresses value)))
           values))
 
 (defun gog-mail--format-addresses (addresses)
