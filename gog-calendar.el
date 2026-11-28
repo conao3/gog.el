@@ -472,7 +472,7 @@ lasts the days from the day of START through the day of END."
       (message "gog-calendar: %s" message)
       (when (buffer-live-p buffer)
         (with-current-buffer buffer
-          (gog-calendar--revert))))))
+          (funcall revert-buffer-function nil t))))))
 
 (defun gog-calendar-create-event (account summary start end all-day location)
   "Create an event SUMMARY of ACCOUNT from START to END.

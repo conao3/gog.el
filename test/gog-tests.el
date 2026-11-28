@@ -30,6 +30,7 @@
 (require 'gog)
 (require 'gog-mail)
 (require 'gog-calendar)
+(require 'gog-dashboard)
 
 (defvar gog-tests--directory
   (file-name-directory (or load-file-name buffer-file-name))
@@ -385,5 +386,29 @@
                                            (gog-tests--calls dir)))
                       (kill-buffer))))))
             '(t "--json --no-input --account you@example.com calendar events --all --from 2026-11-23T00:00:00-05:00 --to 2026-11-30T00:00:00-05:00 --max 250 --all-pages"))))
+
+
+;;; gog-dashboard.el
+
+(cort-deftest gog-dashboard/load
+  '((:equal (gog-tests--with-fake dir
+              (gog-tests--in-toronto
+                (let ((buffer (generate-new-buffer "*gog-tests-dashboard*"))
+                      (gog-calendar--calendars nil))
+                  (with-current-buffer buffer
+                    (gog-dashboard-mode)
+                    (setq gog-dashboard--accounts '("you@example.com")))
+                  (vow-wait (gog-dashboard--load buffer) 10)
+                  (with-current-buffer buffer
+                    (prog1 (list (length gog-dashboard--threads)
+                                 (and (string-match-p "\\`Unread mail (is:unread in:inbox)  1\n" (buffer-string)) t)
+                                 (progn (goto-char (point-min))
+                                        (gog-dashboard-next-item)
+                                        (gog-mail-thread-id (get-text-property (point) 'gog-mail-thread)))
+                                 (seq-find (lambda (call) (string-match-p "gmail search" call))
+                                           (gog-tests--calls dir)))
+                      (kill-buffer))))))
+            '(2 t "t-1"
+                "--json --no-input --account you@example.com gmail search --max 20 -- is:unread in:inbox"))))
 
 ;;; gog-tests.el ends here

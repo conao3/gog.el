@@ -361,9 +361,13 @@ QUERY uses the Gmail search syntax, such as \"in:inbox\" or
 (defvar-local gog-mail--thread nil
   "The `gog-mail-thread' that the thread buffer shows.")
 
+(defvar gog-mail-thread-change-functions nil
+  "Functions called with a `gog-mail-thread' whose labels changed.")
+
 (defun gog-mail--current-thread ()
   "Return the thread at point or of the thread buffer."
   (or (and (derived-mode-p 'gog-mail-search-mode) (tabulated-list-get-id))
+      (get-text-property (point) 'gog-mail-thread)
       gog-mail--thread
       (user-error "No thread here")))
 
@@ -386,7 +390,8 @@ Every search buffer that lists the same thread is redrawn."
               (let ((point (point)))
                 (gog-mail--search-render)
                 (goto-char (min point (point-max)))))))))
-    (setf (gog-mail-thread-labels thread) labels)))
+    (setf (gog-mail-thread-labels thread) labels)
+    (run-hook-with-args 'gog-mail-thread-change-functions thread)))
 
 (defun gog-mail--modify-labels (thread add remove)
   "Add the labels ADD to THREAD and remove the labels REMOVE.

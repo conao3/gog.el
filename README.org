@@ -7,7 +7,7 @@
 [[https://github.com/conao3/gog.el/actions/workflows/ci.yml][https://github.com/conao3/gog.el/actions/workflows/ci.yml/badge.svg]]
 
 * Description
-Read, organize and draft Gmail messages of several Google accounts from Emacs, through the [[https://github.com/openclaw/gogcli][gog]] CLI.
+Read, organize and draft Gmail messages and Google Calendar events of several Google accounts from Emacs, through the [[https://github.com/openclaw/gogcli][gog]] CLI.
 
 #+begin_example
   M-x gog-mail RET in:inbox RET
@@ -23,7 +23,9 @@ lists the inbox threads of every account in one buffer, newest first:
 
 =RET= opens a thread.  Messages are rendered with the MIME code of Gnus (HTML through shr), and attachments can be saved.
 
-gog.el never sends mail.
+=M-x gog-calendar= lists a week of events of every calendar, and =M-x gog-dashboard= shows the unread threads with the events of today and tomorrow.
+
+gog.el never sends mail: replies and new messages are saved as Gmail drafts.
 
 * Install
 gog.el needs Emacs 31.1, [[https://github.com/conao3/vow.el][vow]] and gog 0.48 or later with authorized accounts:
@@ -41,7 +43,7 @@ Install vow first, then gog.el:
 
   (leaf gog
     :vc (:url "https://github.com/conao3/gog.el")
-    :commands gog-mail)
+    :commands gog-mail gog-calendar gog-dashboard)
 #+end_src
 
 * Usage
@@ -57,6 +59,9 @@ Install vow first, then gog.el:
 | =d=       | Move to the trash           |
 | =o=       | Open in Gmail in a browser  |
 | =l=       | Read the next page          |
+| =r= / =R= | Reply or reply to all       |
+| =f=       | Forward                     |
+| =c=       | New message                 |
 | =s=       | New search                  |
 | =g=       | Search again                |
 | =q=       | Quit                        |
@@ -70,7 +75,30 @@ Read messages are folded; the last message and unread messages are open.
 | =TAB=       | Fold or unfold the message       |
 | =w=         | Save the attachment at point     |
 | =a u + - d o= | Same as in the search buffer   |
+| =r= / =R= / =f= / =c= | Same as in the search buffer |
 | =g=         | Read the thread again            |
+
+** Drafts
+=r= (reply), =R= (reply to all), =f= (forward) and =c= (new message) open a =message-mode= buffer.  =C-c C-c= saves it as a Gmail draft of the account in the header line, and =C-c C-k= discards it.  A reply quotes the message and keeps the thread; a forward keeps the attachments of the original and puts the text of the buffer above it.
+
+** Calendar
+=M-x gog-calendar= shows the events of every calendar of every account for =gog-calendar-days= days, one heading per day.
+
+| Key       | Command                                   |
+|-----------+-------------------------------------------|
+| =n= / =p= | Next or previous event                    |
+| =f= / =b= | Next or previous week                     |
+| =.=       | This week                                 |
+| =RET=     | Show the details of the event             |
+| =c=       | Create an event                           |
+| =e=       | Change the title, time or location        |
+| =d=       | Delete the event                          |
+| =R=       | Answer the invitation                     |
+| =o=       | Open in Google Calendar in a browser      |
+| =g=       | Read the events again                     |
+
+** Dashboard
+=M-x gog-dashboard= shows the threads of =gog-dashboard-mail-query= and the events of the next =gog-dashboard-days= days.  On a thread line, the keys of the search buffer work; on an event line, =RET=, =d= and =o= work as in the calendar.  =m= starts a search and =C= opens the calendar.
 
 * Customize
 - =gog-program=: the gog executable (default ="gog"=).
@@ -79,6 +107,9 @@ Read messages are folded; the last message and unread messages are open.
 - =gog-mail-saved-searches=: names offered by =gog-mail=.
 - =gog-mail-mark-read-on-open=: mark a thread as read when it is opened (default t).
 - =gog-mail-prefer-html=: show the HTML part of a message instead of the plain text part.
+- =gog-calendar-days=: days in the calendar buffer (default 7).  The week starts on =calendar-week-start-day=.
+- =gog-calendar-default-account=: account of new events.  When nil, ask.
+- =gog-dashboard-mail-query=, =gog-dashboard-mail-max=, =gog-dashboard-days=: what the dashboard shows.
 
 * Contribution
 Development uses [[https://nixos.org][Nix]] and [[https://github.com/conao3/keg.el][keg]].
