@@ -210,9 +210,12 @@ CLASS) when the run for that account failed."
 
 
 (defun gog-help-hint (map)
-  "Return a short hint for the help key of the keymap MAP."
-  (propertize (substitute-command-keys
-               (format "\\<%s>\\[describe-mode] help" map))
+  "Return a short hint for the help key of the keymap MAP.
+The hint names \"?\" when MAP binds it to `describe-mode'."
+  (propertize (if (eq (keymap-lookup (symbol-value map) "?") 'describe-mode)
+                  (substitute-command-keys "\\`?' help")
+                (substitute-command-keys
+                 (format "\\<%s>\\[describe-mode] help" map)))
               'face 'shadow))
 
 
