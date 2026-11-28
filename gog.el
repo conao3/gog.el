@@ -61,6 +61,11 @@
 When nil, use every account that `gog auth list' reports."
   :type '(repeat string))
 
+(defface gog-account
+  '((t :inherit font-lock-type-face))
+  "Face for the account of a thread or an event."
+  :group 'gog)
+
 (define-error 'gog-error "gog failed")
 
 (defvar gog--aliases nil

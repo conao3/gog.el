@@ -79,7 +79,7 @@ When nil, show the plain text part and fall back to HTML."
   :group 'gog)
 
 (defface gog-mail-account
-  '((t :inherit font-lock-type-face))
+  '((t :inherit gog-account))
   "Face for the account column and the account of a thread."
   :group 'gog)
 
@@ -1012,7 +1012,8 @@ the start of the message."
     (setq gog-mail--fold-count 0)
     (setq header-line-format
           (list " "
-                (propertize (rfc2047-decode-string (gog-mail-thread-subject thread))
+                (propertize (string-replace
+                             "%" "%%" (rfc2047-decode-string (gog-mail-thread-subject thread)))
                             'face 'gog-mail-subject)
                 "  "
                 (propertize (gog-account-label (gog-mail-thread-account thread))
@@ -1301,13 +1302,16 @@ forwards.")
   "C-c C-c" #'gog-mail-save-draft
   "C-c C-s" #'gog-mail-save-draft
   "C-c C-d" #'gog-mail-save-draft
+  "C-x C-s" #'gog-mail-save-draft-and-continue
   "C-c C-k" #'gog-mail-discard-draft)
 
 (define-minor-mode gog-mail-draft-mode
   "Minor mode for a message buffer that is saved as a Gmail draft.
 \\[gog-mail-save-draft] saves the message as a draft of the account
-shown in the header line, and \\[gog-mail-discard-draft] discards it.
-The message is never sent.
+shown in the header line and closes the buffer,
+\\[gog-mail-save-draft-and-continue] saves it and keeps the buffer, and
+\\[gog-mail-discard-draft] discards it.  Saving again updates the same
+draft.  The message is never sent.
 
 \\{gog-mail-draft-mode-map}"
   :lighter " Gog-Draft"
@@ -1375,10 +1379,16 @@ to Cc."
              "\n"))
 
 (defun gog-mail-quote (headers text)
-  "Return TEXT quoted for a reply to the message with HEADERS."
-  (concat (format "On %s, %s wrote:\n"
-                  (or (gog-mail--header headers "Date") "")
-                  (gog-mail--short-from (or (gog-mail--header headers "From") "")))
+  "Return TEXT quoted for a reply to the message with HEADERS.
+The first line follows `message-citation-line-format'."
+  (concat (with-temp-buffer
+            (defvar mail-extr-ignore-realname-equals-mailbox-name)
+            (let ((mail-extr-ignore-realname-equals-mailbox-name nil))
+              (message-insert-formatted-citation-line
+               (or (gog-mail--header headers "From") "")
+               (gog-mail--message-time headers)))
+            (string-trim-right (buffer-string)))
+          "\n"
           (mapconcat (lambda (line) (if (string-empty-p line) ">" (concat "> " line)))
                      (split-string (string-trim-right text) "\n")
                      "\n")
@@ -1399,11 +1409,7 @@ DRAFT is the plist stored in `gog-mail--draft'.  Return the buffer."
               "\n" (or body ""))
       (setq gog-mail--draft (plist-put draft :account account))
       (gog-mail-draft-mode 1)
-      (setq header-line-format
-            (format " Draft of %s  (%s: save as draft, %s: discard; never sent)"
-                    (gog-mail--account-email account)
-                    (substitute-command-keys "\\[gog-mail-save-draft]")
-                    (substitute-command-keys "\\[gog-mail-discard-draft]")))
+      (setq header-line-format '(:eval (gog-mail--draft-header-line)))
       (set-buffer-modified-p nil)
       (goto-char (point-min))
       (if (and to (not (string-empty-p to)))
@@ -1412,6 +1418,19 @@ DRAFT is the plist stored in `gog-mail--draft'.  Return the buffer."
         (end-of-line)))
     (pop-to-buffer-same-window buffer)
     buffer))
+
+(defun gog-mail--draft-header-line ()
+  "Return the header line of a draft buffer."
+  (string-replace
+   "%" "%%"
+   (concat " Draft of "
+           (gog-mail--account-email (plist-get gog-mail--draft :account))
+           (if-let* ((time (plist-get gog-mail--draft :saved)))
+               (format-time-string "  saved %H:%M" time)
+             "  not saved")
+           "   "
+           (substitute-command-keys
+            "\\<gog-mail-draft-mode-map>\\[gog-mail-save-draft] save and close  \\[gog-mail-save-draft-and-continue] save  \\[gog-mail-discard-draft] discard"))))
 
 (defun gog-mail--message-at-point ()
   "Return (ID HEADERS HANDLE) of the message at point in a thread buffer."
@@ -1510,17 +1529,34 @@ are header values; empty ones are left out."
   (let ((addresses (append (and (not (string-empty-p to)) (list "--to" to))
                            (and (not (string-empty-p cc)) (list "--cc" cc))
                            (and (not (string-empty-p bcc)) (list "--bcc" bcc)))))
-    (if-let* ((id (plist-get draft :forward)))
-        (append (list "gmail" "drafts" "forward" id) addresses
-                (list "--note-file" file))
+    (cond
+     ((plist-get draft :draft-id)
+      (append (list "gmail" "drafts" "update" (plist-get draft :draft-id)) addresses
+              (list "--subject" subject "--body-file" file)
+              (and (plist-get draft :reply-to)
+                   (list "--reply-to-message-id" (plist-get draft :reply-to)))))
+     ((plist-get draft :forward)
+      (append (list "gmail" "drafts" "forward" (plist-get draft :forward)) addresses
+              (list "--note-file" file)))
+     (t
       (append (list "gmail" "drafts" "create") addresses
               (list "--subject" subject "--body-file" file)
               (and (plist-get draft :reply-to)
-                   (list "--reply-to-message-id" (plist-get draft :reply-to)))))))
+                   (list "--reply-to-message-id" (plist-get draft :reply-to))))))))
 
 (defun gog-mail-save-draft ()
   "Save the message in the current buffer as a Gmail draft and close it."
   (interactive nil gog-mail-draft-mode)
+  (gog-mail--save-draft t))
+
+(defun gog-mail-save-draft-and-continue ()
+  "Save the message in the current buffer as a Gmail draft and keep editing."
+  (interactive nil gog-mail-draft-mode)
+  (gog-mail--save-draft nil))
+
+(defun gog-mail--save-draft (close)
+  "Save the message in the current buffer as a Gmail draft.
+When CLOSE is non-nil, kill the buffer after saving."
   (let* ((draft (or gog-mail--draft (user-error "Not a gog draft buffer")))
          (field (lambda (name)
                   (string-trim (or (save-restriction
@@ -1539,6 +1575,8 @@ are header values; empty ones are left out."
          (buffer (current-buffer)))
     (when (and (plist-get draft :forward) (string-empty-p to))
       (user-error "A forward needs a To address"))
+    (when (and (plist-get draft :forward) (plist-get draft :draft-id))
+      (user-error "This forward is saved; change it in Gmail"))
     (message "gog-mail: saving the draft...")
     (vow-catch
      (vow-then
@@ -1550,8 +1588,14 @@ are header values; empty ones are left out."
       (lambda (json)
         (when (buffer-live-p buffer)
           (with-current-buffer buffer
+            (setq gog-mail--draft
+                  (plist-put (plist-put gog-mail--draft :saved (current-time))
+                             :draft-id (or (alist-get 'draftId json)
+                                           (plist-get gog-mail--draft :draft-id))))
             (set-buffer-modified-p nil)
-            (kill-buffer)))
+            (force-mode-line-update)
+            (when close
+              (kill-buffer))))
         (message "gog-mail: saved draft %s in %s"
                  (or (alist-get 'draftId json) "")
                  (gog-account-label (plist-get draft :account)))))

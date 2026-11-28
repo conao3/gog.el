@@ -68,6 +68,15 @@
     (error err)))
 
 
+(defmacro gog-tests--in-toronto (&rest body)
+  "Run BODY with the local time zone set to America/Toronto."
+  (declare (indent 0))
+  `(let ((process-environment (cons "TZ=America/Toronto" process-environment))
+         (system-time-locale "C"))
+     (set-time-zone-rule "America/Toronto")
+     (unwind-protect (progn ,@body)
+       (set-time-zone-rule nil))))
+
 ;;; gog.el
 
 (cort-deftest gog/arguments
@@ -284,8 +293,10 @@
             '(("yamada@example.org" . "山田 太郎") ("friend@example.com")))))
 
 (cort-deftest gog-mail/quote
-  '((:equal (gog-mail-quote gog-tests--headers "Hello\n\nBye\n")
-            "On Fri, 27 Nov 2026 10:00:00 -0500, Friend wrote:\n> Hello\n>\n> Bye\n")))
+  '((:equal (let ((system-time-locale "C"))
+              (gog-tests--in-toronto
+                (gog-mail-quote gog-tests--headers "Hello\n\nBye\n")))
+            "On Fri, Nov 27 2026, Friend wrote:\n> Hello\n>\n> Bye\n")))
 
 (cort-deftest gog-mail/draft-arguments
   '((:equal (gog-mail-draft-arguments '(:account "me" :reply-to "m-2")
@@ -296,7 +307,12 @@
     (:equal (gog-mail-draft-arguments '(:account "me" :forward "m-2")
                                       "a@example.com" "b@example.com" "" "Fwd: x" "/tmp/note")
             '("gmail" "drafts" "forward" "m-2" "--to" "a@example.com" "--cc" "b@example.com"
-              "--note-file" "/tmp/note"))))
+              "--note-file" "/tmp/note"))
+    (:equal (gog-mail-draft-arguments '(:account "me" :reply-to "m-2" :draft-id "r-1")
+                                      "friend@example.com" "" "" "Re: Lunch" "/tmp/body")
+            '("gmail" "drafts" "update" "r-1" "--to" "friend@example.com"
+              "--subject" "Re: Lunch" "--body-file" "/tmp/body"
+              "--reply-to-message-id" "m-2"))))
 
 (cort-deftest gog-mail/save-draft
   '((:equal (gog-tests--with-fake dir
@@ -315,15 +331,6 @@
 
 
 ;;; gog-calendar.el
-
-(defmacro gog-tests--in-toronto (&rest body)
-  "Run BODY with the local time zone set to America/Toronto."
-  (declare (indent 0))
-  `(let ((process-environment (cons "TZ=America/Toronto" process-environment))
-         (system-time-locale "C"))
-     (set-time-zone-rule "America/Toronto")
-     (unwind-protect (progn ,@body)
-       (set-time-zone-rule nil))))
 
 (defun gog-tests--events ()
   "Return the events of test/fixtures/events.json, merged."
@@ -388,7 +395,7 @@
                     (setq gog-calendar--accounts '("you@example.com")))
                   (vow-wait (gog-calendar--load buffer) 10)
                   (with-current-buffer buffer
-                    (prog1 (list (and (string-match-p "Fri 2026-11-27\n  all-day      me       Personal         Trip\n  all-day      me       Holidays         Holiday\n  14:00-15:00  me       Personal         Design review  @ Room 1"
+                    (prog1 (list (and (string-match-p "Fri 2026-11-27[a-z ]*\n  all-day      me       Personal         Trip\n  all-day      me       Holidays         Holiday\n  14:00-15:00  me       Personal         Design review  @ Room 1"
                                                       (buffer-string))
                                       t)
                                  (seq-find (lambda (call) (string-match-p "calendar events" call))
@@ -410,7 +417,7 @@
                   (vow-wait (gog-dashboard--load buffer) 10)
                   (with-current-buffer buffer
                     (prog1 (list (length gog-dashboard--threads)
-                                 (and (string-match-p "\\`Unread mail (is:unread in:inbox)  1\n" (buffer-string)) t)
+                                 (and (string-match-p "\\`Mail: is:unread in:inbox  1\n" (buffer-string)) t)
                                  (progn (goto-char (point-min))
                                         (gog-dashboard-next-item)
                                         (gog-mail-thread-id (get-text-property (point) 'gog-mail-thread)))

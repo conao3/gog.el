@@ -60,6 +60,12 @@
 (defvar-local gog-dashboard--accounts nil
   "The accounts that the dashboard reads.")
 
+(defvar-local gog-dashboard--loading nil
+  "Non-nil while the dashboard waits for gog.")
+
+(defvar-local gog-dashboard--errors nil
+  "Alist of (ACCOUNT . MESSAGE) for accounts whose requests failed.")
+
 (defvar-keymap gog-dashboard-mode-map
   :doc "Keymap for `gog-dashboard-mode'."
   :parent special-mode-map
@@ -86,49 +92,74 @@
 \\{gog-dashboard-mode-map}"
   (setq-local revert-buffer-function #'gog-dashboard--revert)
   (setq-local truncate-lines t)
+  (setq-local bookmark-make-record-function #'gog-dashboard--bookmark-record)
+  (hl-line-mode 1)
   (add-hook 'gog-mail-thread-change-functions #'gog-dashboard--thread-changed))
 
 (defun gog-dashboard--thread-line (thread)
   "Insert the line of THREAD."
   (let ((start (point))
-        (face (and (gog-mail--unread-p thread) 'gog-mail-unread)))
+        (face (gog-mail--thread-face thread gog-dashboard-mail-query)))
     (insert "  "
-            (propertize (gog-mail--format-date thread) 'face face)
+            (propertize (truncate-string-to-width (gog-mail--format-date thread) 10 nil ?\s)
+                        'face (or face 'gog-mail-date))
             "  "
             (propertize (truncate-string-to-width
                          (gog-account-label (gog-mail-thread-account thread)) 8 nil ?\s "…")
-                        'face 'gog-mail-account)
+                        'face (if (memq face '(gog-mail-dimmed gog-mail-trashed))
+                                  face
+                                'gog-mail-account))
             " "
             (propertize (truncate-string-to-width
                          (gog-mail--short-from (gog-mail-thread-from thread)) 22 nil ?\s "…")
                         'face face)
             " "
-            (propertize (rfc2047-decode-string (gog-mail-thread-subject thread)) 'face face)
+            (if (gog-mail--starred-p thread) (propertize "★ " 'face 'gog-mail-star) "")
+            (gog-mail--subject-cell thread face)
             "\n")
     (put-text-property start (point) 'gog-mail-thread thread)))
+
+(defun gog-dashboard--heading (title &optional count)
+  "Insert the section heading TITLE, followed by COUNT when non-nil."
+  (insert (propertize title 'face 'gog-dashboard-heading)
+          (if count (propertize (format "  %d" count) 'face 'shadow) "")
+          "\n"))
 
 (defun gog-dashboard--render ()
   "Show the threads and events of the dashboard."
   (let ((inhibit-read-only t)
         (line (line-number-at-pos)))
     (erase-buffer)
-    (insert (propertize (format "Unread mail (%s)" gog-dashboard-mail-query)
-                        'face 'gog-dashboard-heading)
-            (format "  %d\n" (length (seq-filter #'gog-mail--unread-p gog-dashboard--threads))))
-    (if gog-dashboard--threads
-        (mapc #'gog-dashboard--thread-line gog-dashboard--threads)
-      (insert "  (none)\n"))
-    (insert "\n" (propertize "Events" 'face 'gog-dashboard-heading) "\n")
-    (let ((today (gog-calendar--day-start nil)))
+    (setq header-line-format
+          (string-replace "%" "%%"
+                          (format " %s   %s"
+                                  (mapconcat #'gog-account-label gog-dashboard--accounts ", ")
+                                  (if gog-dashboard--loading
+                                      "loading..."
+                                    (format-time-string "updated %H:%M")))))
+    (gog-dashboard--heading (format "Mail: %s" gog-dashboard-mail-query)
+                            (and (not gog-dashboard--loading)
+                                 (seq-count (lambda (thread)
+                                              (eq (gog-mail--thread-face
+                                                   thread gog-dashboard-mail-query)
+                                                  'gog-mail-unread))
+                                            gog-dashboard--threads)))
+    (cond
+     (gog-dashboard--threads (mapc #'gog-dashboard--thread-line gog-dashboard--threads))
+     (gog-dashboard--loading (insert (propertize "  Loading...\n" 'face 'gog-mail-footer)))
+     (t (insert (propertize "  No unread mail.\n" 'face 'gog-mail-footer))))
+    (insert "\n")
+    (gog-dashboard--heading "Events")
+    (let ((today (gog-calendar--day-start nil))
+          (now (current-time)))
       (dotimes (i gog-dashboard-days)
-        (let* ((day (gog-calendar--add-days today i))
-               (events (gog-calendar-events-on gog-dashboard--events day)))
-          (insert (propertize (format-time-string "%a %Y-%m-%d" day)
-                              'face (if (= i 0) 'gog-calendar-today 'gog-calendar-date))
-                  "\n")
-          (if events
-              (mapc #'gog-calendar--insert-event events)
-            (insert "  (none)\n")))))
+        (let ((day (gog-calendar--add-days today i)))
+          (gog-calendar-insert-day day (gog-calendar-events-on gog-dashboard--events day) now))))
+    (when gog-dashboard--errors
+      (insert "\n")
+      (dolist (err gog-dashboard--errors)
+        (insert (propertize (format "%s: %s\n" (gog-account-label (car err)) (cdr err))
+                            'face 'error))))
     (goto-char (point-min))
     (forward-line (1- line))))
 
@@ -165,18 +196,39 @@
         (with-current-buffer buffer
           (setq gog-dashboard--threads threads)
           (setq gog-dashboard--events events)
+          (setq gog-dashboard--errors (append mail-errors calendar-errors))
+          (setq gog-dashboard--loading nil)
           (setq mode-line-process nil)
           (gog-dashboard--render)
-          (when-let* ((errors (append mail-errors calendar-errors)))
-            (message "gog-dashboard: %s"
-                     (mapconcat (lambda (err)
-                                  (format "%s: %s" (gog-account-label (car err)) (cdr err)))
-                                errors "  "))))))))
+          (unless (gog-dashboard--item-p (point))
+            (goto-char (point-min))
+            (gog-dashboard-next-item)))))))
 
 (defun gog-dashboard--revert (&rest _)
   "Read the threads and events of the dashboard again."
+  (setq gog-dashboard--loading t)
   (setq mode-line-process ":loading")
-  (vow-catch (gog-dashboard--load (current-buffer)) #'gog-report))
+  (gog-dashboard--render)
+  (vow-catch (gog-dashboard--load (current-buffer))
+             (let ((buffer (current-buffer)))
+               (lambda (reason)
+                 (when (buffer-live-p buffer)
+                   (with-current-buffer buffer
+                     (setq gog-dashboard--loading nil)
+                     (setq mode-line-process ":error")
+                     (gog-dashboard--render)))
+                 (gog-report reason)))))
+
+(defun gog-dashboard--bookmark-record ()
+  "Return a bookmark record that opens the dashboard."
+  `("gog-dashboard" (handler . gog-dashboard-bookmark-jump)))
+
+;;;###autoload
+(defun gog-dashboard-bookmark-jump (_bookmark)
+  "Open the dashboard."
+  (set-buffer (save-window-excursion (gog-dashboard))))
+
+(put 'gog-dashboard-bookmark-jump 'bookmark-handler-type "Gog-Dashboard")
 
 ;;;###autoload
 (defun gog-dashboard ()
@@ -192,9 +244,9 @@
                (lambda (accounts)
                  (with-current-buffer buffer
                    (setq gog-dashboard--accounts accounts)
-                   (setq mode-line-process ":loading"))
-                 (gog-dashboard--load buffer)))
-     #'gog-report)))
+                   (gog-dashboard--revert))))
+     #'gog-report)
+    buffer))
 
 (defun gog-dashboard--item-p (pos)
   "Return non-nil if POS is on a thread or an event."
