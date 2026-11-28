@@ -74,6 +74,7 @@
   "p" #'gog-dashboard-previous-item
   "a" #'gog-mail-archive
   "u" #'gog-mail-toggle-unread
+  "*" #'gog-mail-toggle-star
   "+" #'gog-mail-add-label
   "-" #'gog-mail-remove-label
   "d" #'gog-dashboard-delete

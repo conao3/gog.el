@@ -47,48 +47,66 @@ Install vow first, then gog.el:
 #+end_src
 
 * Usage
-** Search buffer
-=M-x gog-mail= reads a Gmail query (or a name from =gog-mail-saved-searches=) and searches every account.
+Every buffer lists its keys with =?= (=describe-mode=), and shows a short hint for it.
 
-| Key       | Command                     |
-|-----------+-----------------------------|
-| =RET=     | Open the thread             |
-| =a=       | Archive                     |
-| =u=       | Toggle read and unread      |
-| =+= / =-= | Add or remove a label       |
-| =d=       | Move to the trash           |
-| =o=       | Open in Gmail in a browser  |
-| =l=       | Read the next page          |
-| =r= / =R= | Reply or reply to all       |
-| =f=       | Forward                     |
-| =c=       | New message                 |
-| =s=       | New search                  |
-| =g=       | Search again                |
-| =q=       | Quit                        |
+** Search buffer
+=M-x gog-mail= reads a Gmail query (or a name from =gog-mail-saved-searches=) and searches every account.  Bold threads are unread, =★= marks starred threads, and threads archived or trashed from Emacs are dimmed.  The line after the last thread says whether the search is still running, found nothing, or has more pages.
+
+| Key             | Command                       |
+|-----------------+-------------------------------|
+| =RET= / =SPC=   | Open the thread               |
+| =a=             | Archive                       |
+| =u=             | Toggle read and unread        |
+| =*=             | Toggle the star               |
+| =+= / =-=       | Add or remove a label         |
+| =d=             | Move to the trash             |
+| =o=             | Open in Gmail in a browser    |
+| =>=             | Read the next page            |
+| =r= / =R=       | Reply or reply to all         |
+| =f=             | Forward                       |
+| =c=             | New message                   |
+| =s=             | New search                    |
+| =g=             | Search again                  |
+| =S=             | Sort by the column at point   |
+| =q=             | Quit                          |
 
 ** Thread buffer
-Read messages are folded; the last message and unread messages are open.
+Each message starts with a heading line (sender and date).  Read messages are folded to the heading and a snippet; the last message and unread messages are open.  Quoted lines are colored by depth, and long quotes are folded behind a button.  Remote images in HTML parts are not loaded until =i= is pressed.
 
-| Key         | Command                          |
-|-------------+----------------------------------|
-| =n= / =p=   | Next or previous message         |
-| =TAB=       | Fold or unfold the message       |
-| =w=         | Save the attachment at point     |
-| =a u + - d o= | Same as in the search buffer   |
-| =r= / =R= / =f= / =c= | Same as in the search buffer |
-| =g=         | Read the thread again            |
+| Key                   | Command                                          |
+|-----------------------+--------------------------------------------------|
+| =SPC= / =DEL=         | Scroll; at the end, open the next message or thread |
+| =n= / =p=             | Next or previous message                         |
+| =TAB=                 | Fold or unfold the message, or press the button  |
+| =M-n= / =M-p=         | Next or previous thread of the list              |
+| =i=                   | Load remote images                               |
+| =H=                   | Switch between plain text and HTML               |
+| =w=                   | Save the attachment at point (or press =RET= on it) |
+| =a u * + - d o=       | Same as in the search buffer                     |
+| =r= / =R= / =f= / =c= | Same as in the search buffer                     |
+| =g=                   | Read the thread again                            |
+| =q=                   | Close the thread                                 |
 
 ** Drafts
-=r= (reply), =R= (reply to all), =f= (forward) and =c= (new message) open a =message-mode= buffer.  =C-c C-c= saves it as a Gmail draft of the account in the header line, and =C-c C-k= discards it.  A reply quotes the message and keeps the thread; a forward keeps the attachments of the original and puts the text of the buffer above it.
+=r= (reply), =R= (reply to all), =f= (forward) and =c= (new message) open a =message-mode= buffer.  The header line shows the account and whether the draft is saved.
+
+| Key       | Command                                   |
+|-----------+-------------------------------------------|
+| =C-c C-c= | Save as a Gmail draft and close           |
+| =C-x C-s= | Save as a Gmail draft and keep editing    |
+| =C-c C-k= | Discard                                   |
+
+Saving again updates the same draft.  A reply quotes the message with =message-citation-line-format= and keeps the thread; a forward keeps the attachments of the original and puts the text of the buffer above it.
 
 ** Calendar
-=M-x gog-calendar= shows the events of every calendar of every account for =gog-calendar-days= days, one heading per day.
+=M-x gog-calendar= shows the events of every calendar of every account for =gog-calendar-days= days, one heading per day.  Today's heading is highlighted, a line marks the current time, and events that have ended are dimmed.
 
 | Key       | Command                                   |
 |-----------+-------------------------------------------|
 | =n= / =p= | Next or previous event                    |
 | =f= / =b= | Next or previous week                     |
-| =.=       | This week                                 |
+| =.=       | Today                                     |
+| =j=       | Go to a date                              |
 | =RET=     | Show the details of the event             |
 | =c=       | Create an event                           |
 | =e=       | Change the title, time or location        |
@@ -98,7 +116,10 @@ Read messages are folded; the last message and unread messages are open.
 | =g=       | Read the events again                     |
 
 ** Dashboard
-=M-x gog-dashboard= shows the threads of =gog-dashboard-mail-query= and the events of the next =gog-dashboard-days= days.  On a thread line, the keys of the search buffer work; on an event line, =RET=, =d= and =o= work as in the calendar.  =m= starts a search and =C= opens the calendar.
+=M-x gog-dashboard= shows the threads of =gog-dashboard-mail-query= and the events of the next =gog-dashboard-days= days.  =n= and =p= move between threads and events.  On a thread line, the keys of the search buffer work; on an event line, =RET=, =d= and =o= work as in the calendar.  =m= starts a search and =C= opens the calendar.
+
+** Bookmarks
+=C-x r m= in a search, thread, calendar or dashboard buffer makes a bookmark that opens it again.
 
 * Customize
 - =gog-program=: the gog executable (default ="gog"=).
@@ -107,6 +128,8 @@ Read messages are folded; the last message and unread messages are open.
 - =gog-mail-saved-searches=: names offered by =gog-mail=.
 - =gog-mail-mark-read-on-open=: mark a thread as read when it is opened (default t).
 - =gog-mail-prefer-html=: show the HTML part of a message instead of the plain text part.
+- =gog-mail-cited-lines-max=, =gog-mail-cited-lines-shown=: quotes longer than the first are folded to the second.
+- =gog-mail-hidden-labels=: Gmail label IDs that the lists do not show.
 - =gog-calendar-days=: days in the calendar buffer (default 7).  The week starts on =calendar-week-start-day=.
 - =gog-calendar-default-account=: account of new events.  When nil, ask.
 - =gog-dashboard-mail-query=, =gog-dashboard-mail-max=, =gog-dashboard-days=: what the dashboard shows.
