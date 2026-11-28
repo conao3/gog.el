@@ -214,6 +214,10 @@ a list of (ACCOUNT . NEXT-PAGE-TOKEN)."
   "-" #'gog-mail-remove-label
   "d" #'gog-mail-trash
   "o" #'gog-mail-browse
+  "r" #'gog-mail-reply
+  "R" #'gog-mail-reply-all
+  "f" #'gog-mail-forward
+  "c" #'gog-mail-compose
   "s" #'gog-mail
   "g" #'revert-buffer
   "l" #'gog-mail-search-next-page
@@ -500,6 +504,10 @@ ADD and REMOVE are lists of label IDs or names.  Return a vow."
   "d" #'gog-mail-trash
   "o" #'gog-mail-browse
   "w" #'gog-mail-show-save-part
+  "r" #'gog-mail-reply
+  "R" #'gog-mail-reply-all
+  "f" #'gog-mail-forward
+  "c" #'gog-mail-compose
   "g" #'revert-buffer)
 
 (define-derived-mode gog-mail-show-mode special-mode "Gog-Thread"
@@ -773,6 +781,284 @@ message."
   (let ((part (or (get-text-property (point) 'gog-mail-part)
                   (user-error "No attachment at point"))))
     (mm-save-part part)))
+
+
+;;; Drafts
+
+(defvar-local gog-mail--draft nil
+  "Plist of the draft in a draft buffer.
+:account is the account that saves the draft, :reply-to the ID of
+the message it answers, and :forward the ID of the message it
+forwards.")
+
+(defvar-keymap gog-mail-draft-mode-map
+  :doc "Keymap for `gog-mail-draft-mode'."
+  "C-c C-c" #'gog-mail-save-draft
+  "C-c C-s" #'gog-mail-save-draft
+  "C-c C-d" #'gog-mail-save-draft
+  "C-c C-k" #'gog-mail-discard-draft)
+
+(define-minor-mode gog-mail-draft-mode
+  "Minor mode for a message buffer that is saved as a Gmail draft.
+\\[gog-mail-save-draft] saves the message as a draft of the account
+shown in the header line, and \\[gog-mail-discard-draft] discards it.
+The message is never sent.
+
+\\{gog-mail-draft-mode-map}"
+  :lighter " Gog-Draft"
+  :keymap gog-mail-draft-mode-map)
+
+(defun gog-mail--account-email (account)
+  "Return the email address of ACCOUNT, an alias or an address."
+  (if (string-search "@" account)
+      account
+    (or (car (rassoc account (and (consp gog--aliases) gog--aliases)))
+        account)))
+
+(defun gog-mail--addresses (&rest values)
+  "Return the addresses in the header VALUES as (ADDRESS . NAME) pairs.
+Nil values are skipped."
+  (mapcan (lambda (value)
+            (and value (mail-header-parse-addresses value)))
+          values))
+
+(defun gog-mail--format-addresses (addresses)
+  "Return ADDRESSES, a list of (ADDRESS . NAME), as a header value."
+  (mapconcat (lambda (pair)
+               (if (and (cdr pair) (not (string-empty-p (cdr pair))))
+                   (format "%s <%s>" (cdr pair) (car pair))
+                 (car pair)))
+             addresses ", "))
+
+(defun gog-mail-reply-headers (headers self all)
+  "Return the (TO CC SUBJECT) of a reply to a message with HEADERS.
+HEADERS is the header list of the message from gog.  SELF is the
+address of the account that replies; it is left out of the
+recipients.  When ALL is non-nil, the other To and Cc recipients go
+to Cc."
+  (let* ((from (or (gog-mail--header headers "Reply-To")
+                   (gog-mail--header headers "From")))
+         (self (downcase self))
+         (to (seq-remove (lambda (pair) (equal (downcase (car pair)) self))
+                         (gog-mail--addresses from)))
+         (to (or to (gog-mail--addresses (gog-mail--header headers "To"))))
+         (cc (and all
+                  (seq-remove (lambda (pair)
+                                (or (equal (downcase (car pair)) self)
+                                    (assoc-string (car pair) to t)))
+                              (gog-mail--addresses (gog-mail--header headers "To")
+                                                   (gog-mail--header headers "Cc")))))
+         (subject (or (gog-mail--header headers "Subject") "")))
+    (list (gog-mail--format-addresses to)
+          (gog-mail--format-addresses (seq-uniq cc (lambda (a b) (string-equal-ignore-case (car a) (car b)))))
+          (if (string-match-p "\\`[Rr][Ee]:" subject) subject (concat "Re: " subject)))))
+
+(defun gog-mail-message-text (handle)
+  "Return the body of the MIME HANDLE as plain text."
+  (mapconcat (lambda (part)
+               (if (equal (mm-handle-media-type part) "text/html")
+                   (with-temp-buffer
+                     (insert (gog-mail-part-text part))
+                     (let ((dom (libxml-parse-html-region (point-min) (point-max))))
+                       (erase-buffer)
+                       (let ((shr-use-fonts nil)
+                             (shr-width 72))
+                         (shr-insert-document dom)))
+                     (buffer-substring-no-properties (point-min) (point-max)))
+                 (gog-mail-part-text part)))
+             (let ((gog-mail-prefer-html nil))
+               (gog-mail-body-parts handle))
+             "\n"))
+
+(defun gog-mail-quote (headers text)
+  "Return TEXT quoted for a reply to the message with HEADERS."
+  (concat (format "On %s, %s wrote:\n"
+                  (or (gog-mail--header headers "Date") "")
+                  (gog-mail--short-from (or (gog-mail--header headers "From") "")))
+          (mapconcat (lambda (line) (if (string-empty-p line) ">" (concat "> " line)))
+                     (split-string (string-trim-right text) "\n")
+                     "\n")
+          "\n"))
+
+(defun gog-mail--draft-buffer (account to cc subject body draft)
+  "Open a draft buffer of ACCOUNT with TO, CC, SUBJECT and BODY.
+DRAFT is the plist stored in `gog-mail--draft'.  Return the buffer."
+  (let ((buffer (generate-new-buffer
+                 (format "*gog-draft: %s*" (gog-account-label account)))))
+    (with-current-buffer buffer
+      (message-mode)
+      (insert "To: " (or to "") "\n"
+              "Cc: " (or cc "") "\n"
+              "Bcc: \n"
+              "Subject: " (or subject "") "\n"
+              mail-header-separator "\n"
+              "\n" (or body ""))
+      (setq gog-mail--draft (plist-put draft :account account))
+      (gog-mail-draft-mode 1)
+      (setq header-line-format
+            (format " Draft of %s  (%s: save as draft, %s: discard; never sent)"
+                    (gog-mail--account-email account)
+                    (substitute-command-keys "\\[gog-mail-save-draft]")
+                    (substitute-command-keys "\\[gog-mail-discard-draft]")))
+      (set-buffer-modified-p nil)
+      (goto-char (point-min))
+      (if (and to (not (string-empty-p to)))
+          (progn (re-search-forward (regexp-quote mail-header-separator))
+                 (forward-line 1))
+        (end-of-line)))
+    (pop-to-buffer-same-window buffer)
+    buffer))
+
+(defun gog-mail--message-at-point ()
+  "Return (ID HEADERS HANDLE) of the message at point in a thread buffer."
+  (when-let* ((index (gog-mail--message-index-at (point))))
+    (seq-take (nth index gog-mail--messages) 3)))
+
+(vow-defun gog-mail--last-message (thread)
+  "Return (ID HEADERS HANDLE) of the last message of THREAD."
+  (let* ((account (gog-mail-thread-account thread))
+         (json (vow-await (gog-run account "gmail" "thread" "get"
+                                   (gog-mail-thread-id thread))))
+         (message (car (last (alist-get 'messages (alist-get 'thread json)))))
+         (id (alist-get 'id message))
+         (raw (vow-await (gog-mail--raw account id))))
+    (list id
+          (alist-get 'headers (alist-get 'payload message))
+          (gog-mail-dissect raw))))
+
+(defun gog-mail--target-message ()
+  "Return a vow for (THREAD ID HEADERS HANDLE) of the message to answer.
+In a thread buffer it is the message at point, elsewhere the last
+message of the thread at point."
+  (let ((thread (gog-mail--current-thread)))
+    (if-let* (((derived-mode-p 'gog-mail-show-mode))
+              (message (gog-mail--message-at-point)))
+        (vow-resolved (cons thread message))
+      (vow-then (gog-mail--last-message thread)
+                (lambda (message) (cons thread message))))))
+
+(defun gog-mail--reply (all)
+  "Open a reply draft to the message at point; to every recipient if ALL."
+  (vow-catch
+   (vow-then
+    (vow-all (list (gog-load-aliases) (gog-mail--target-message)))
+    (lambda (values)
+      (pcase-let* ((`(,thread ,id ,headers ,handle) (nth 1 values))
+                   (account (gog-mail-thread-account thread))
+                   (`(,to ,cc ,subject)
+                    (gog-mail-reply-headers headers (gog-mail--account-email account) all)))
+        (gog-mail--draft-buffer
+         account to cc subject
+         (concat "\n\n" (gog-mail-quote headers (gog-mail-message-text handle)))
+         (list :reply-to id)))))
+   #'gog-report))
+
+(defun gog-mail-reply ()
+  "Write a reply to the message at point and save it as a draft."
+  (interactive nil gog-mail-search-mode gog-mail-show-mode)
+  (gog-mail--reply nil))
+
+(defun gog-mail-reply-all ()
+  "Write a reply to every recipient of the message at point as a draft."
+  (interactive nil gog-mail-search-mode gog-mail-show-mode)
+  (gog-mail--reply t))
+
+(defun gog-mail-forward ()
+  "Write a forward of the message at point and save it as a draft.
+The text of the draft buffer becomes the note above the forwarded
+message, whose attachments are kept."
+  (interactive nil gog-mail-search-mode gog-mail-show-mode)
+  (vow-catch
+   (vow-then (gog-mail--target-message)
+             (lambda (target)
+               (pcase-let* ((`(,thread ,id ,headers ,_handle) target)
+                            (subject (or (gog-mail--header headers "Subject") "")))
+                 (gog-mail--draft-buffer
+                  (gog-mail-thread-account thread) "" "" (concat "Fwd: " subject) ""
+                  (list :forward id)))))
+   #'gog-report))
+
+(defun gog-mail--read-account ()
+  "Read an account for a new draft."
+  (let* ((accounts (vow-wait (vow-then (gog-load-aliases)
+                                       (lambda (_) (gog-account-list)))
+                             30))
+         (labels (mapcar (lambda (account) (cons (gog-account-label account) account))
+                         accounts)))
+    (if (cdr labels)
+        (cdr (assoc (completing-read "Account: " labels nil t) labels))
+      (cdar labels))))
+
+(defun gog-mail-compose (account)
+  "Write a new message from ACCOUNT and save it as a draft."
+  (interactive
+   (list (if-let* ((thread (ignore-errors (gog-mail--current-thread))))
+             (if current-prefix-arg
+                 (gog-mail--read-account)
+               (gog-mail-thread-account thread))
+           (gog-mail--read-account))))
+  (gog-mail--draft-buffer account "" "" "" "" nil))
+
+(defun gog-mail-draft-arguments (draft to cc bcc subject file)
+  "Return the gog arguments that save DRAFT with the body in FILE.
+DRAFT is the plist of `gog-mail--draft'.  TO, CC, BCC and SUBJECT
+are header values; empty ones are left out."
+  (let ((addresses (append (and (not (string-empty-p to)) (list "--to" to))
+                           (and (not (string-empty-p cc)) (list "--cc" cc))
+                           (and (not (string-empty-p bcc)) (list "--bcc" bcc)))))
+    (if-let* ((id (plist-get draft :forward)))
+        (append (list "gmail" "drafts" "forward" id) addresses
+                (list "--note-file" file))
+      (append (list "gmail" "drafts" "create") addresses
+              (list "--subject" subject "--body-file" file)
+              (and (plist-get draft :reply-to)
+                   (list "--reply-to-message-id" (plist-get draft :reply-to)))))))
+
+(defun gog-mail-save-draft ()
+  "Save the message in the current buffer as a Gmail draft and close it."
+  (interactive nil gog-mail-draft-mode)
+  (let* ((draft (or gog-mail--draft (user-error "Not a gog draft buffer")))
+         (field (lambda (name)
+                  (string-trim (or (save-restriction
+                                     (message-narrow-to-headers)
+                                     (message-fetch-field name))
+                                   ""))))
+         (to (funcall field "To"))
+         (cc (funcall field "Cc"))
+         (bcc (funcall field "Bcc"))
+         (subject (funcall field "Subject"))
+         (body (save-excursion
+                 (goto-char (point-min))
+                 (re-search-forward (concat "^" (regexp-quote mail-header-separator) "$"))
+                 (forward-line 1)
+                 (buffer-substring-no-properties (point) (point-max))))
+         (buffer (current-buffer)))
+    (when (and (plist-get draft :forward) (string-empty-p to))
+      (user-error "A forward needs a To address"))
+    (message "gog-mail: saving the draft...")
+    (vow-catch
+     (vow-then
+      (gog-with-text-file
+       body
+       (lambda (file)
+         (apply #'gog-run (plist-get draft :account)
+                (gog-mail-draft-arguments draft to cc bcc subject file))))
+      (lambda (json)
+        (when (buffer-live-p buffer)
+          (with-current-buffer buffer
+            (set-buffer-modified-p nil)
+            (kill-buffer)))
+        (message "gog-mail: saved draft %s in %s"
+                 (or (alist-get 'draftId json) "")
+                 (gog-account-label (plist-get draft :account)))))
+     #'gog-report)))
+
+(defun gog-mail-discard-draft ()
+  "Discard the draft in the current buffer."
+  (interactive nil gog-mail-draft-mode)
+  (when (or (not (buffer-modified-p)) (y-or-n-p "Discard this draft? "))
+    (set-buffer-modified-p nil)
+    (kill-buffer)))
 
 (provide 'gog-mail)
 

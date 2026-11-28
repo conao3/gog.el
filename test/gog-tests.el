@@ -243,4 +243,63 @@
                     (kill-buffer)))))
             '(2 ((gog-mail-message . 0)) t t))))
 
+
+;;; gog-mail.el: drafts
+
+(defvar gog-tests--headers
+  '(((name . "From") (value . "Friend <friend@example.com>"))
+    ((name . "To") (value . "you@example.com, Other <other@example.com>"))
+    ((name . "Cc") (value . "team@example.org"))
+    ((name . "Subject") (value . "Lunch on Friday"))
+    ((name . "Date") (value . "Fri, 27 Nov 2026 10:00:00 -0500")))
+  "Headers of a message as gog returns them.")
+
+(cort-deftest gog-mail/reply-headers
+  '((:equal (gog-mail-reply-headers gog-tests--headers "you@example.com" nil)
+            '("Friend <friend@example.com>" "" "Re: Lunch on Friday"))
+    (:equal (gog-mail-reply-headers gog-tests--headers "YOU@example.com" t)
+            '("Friend <friend@example.com>" "Other <other@example.com>, team@example.org"
+              "Re: Lunch on Friday"))
+    (:equal (nth 2 (gog-mail-reply-headers
+                    '(((name . "From") (value . "a@example.com"))
+                      ((name . "Subject") (value . "Re: Hello")))
+                    "you@example.com" nil))
+            "Re: Hello")
+    (:equal (car (gog-mail-reply-headers
+                  '(((name . "From") (value . "you@example.com"))
+                    ((name . "To") (value . "friend@example.com"))
+                    ((name . "Subject") (value . "Hi")))
+                  "you@example.com" nil))
+            "friend@example.com")))
+
+(cort-deftest gog-mail/quote
+  '((:equal (gog-mail-quote gog-tests--headers "Hello\n\nBye\n")
+            "On Fri, 27 Nov 2026 10:00:00 -0500, Friend wrote:\n> Hello\n>\n> Bye\n")))
+
+(cort-deftest gog-mail/draft-arguments
+  '((:equal (gog-mail-draft-arguments '(:account "me" :reply-to "m-2")
+                                      "friend@example.com" "" "" "Re: Lunch" "/tmp/body")
+            '("gmail" "drafts" "create" "--to" "friend@example.com"
+              "--subject" "Re: Lunch" "--body-file" "/tmp/body"
+              "--reply-to-message-id" "m-2"))
+    (:equal (gog-mail-draft-arguments '(:account "me" :forward "m-2")
+                                      "a@example.com" "b@example.com" "" "Fwd: x" "/tmp/note")
+            '("gmail" "drafts" "forward" "m-2" "--to" "a@example.com" "--cc" "b@example.com"
+              "--note-file" "/tmp/note"))))
+
+(cort-deftest gog-mail/save-draft
+  '((:equal (gog-tests--with-fake dir
+              (let ((buffer (gog-mail--draft-buffer "you@example.com" "friend@example.com" ""
+                                                    "Re: Lunch" "See you at noon.\n"
+                                                    (list :reply-to "m-2"))))
+                (with-current-buffer buffer
+                  (gog-mail-save-draft))
+                (vow-wait (vow-delay 0.5) 10)
+                (list (buffer-live-p buffer)
+                      (gog-tests--file dir "body")
+                      (replace-regexp-in-string "--body-file [^ ]+" "--body-file FILE"
+                                                (car (last (gog-tests--calls dir)))))))
+            (list nil "\nSee you at noon.\n"
+                  "--json --no-input --account you@example.com gmail drafts create --to friend@example.com --subject Re: Lunch --body-file FILE --reply-to-message-id m-2"))))
+
 ;;; gog-tests.el ends here
