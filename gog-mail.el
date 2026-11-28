@@ -1391,7 +1391,7 @@ The first line follows `message-citation-line-format'."
             (let ((mail-extr-ignore-realname-equals-mailbox-name nil))
               (message-insert-formatted-citation-line
                (or (gog-mail--header headers "From") "")
-               (gog-mail--message-time headers)))
+               (or (gog-mail--header headers "Date") (message-make-date))))
             (string-trim-right (buffer-string)))
           "\n"
           (mapconcat (lambda (line) (if (string-empty-p line) ">" (concat "> " line)))
