@@ -1,0 +1,53 @@
+#!/bin/sh
+# A stand-in for the gog CLI that returns canned output and records its calls.
+dir="${GOG_FAKE_DIR:?}"
+here=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/calls"
+account=""
+[ "$1" = "--json" ] && shift
+[ "$1" = "--no-input" ] && shift
+if [ "$1" = "--account" ]; then
+  account="$2"
+  shift 2
+fi
+copy_file_argument() {
+  name="$1"
+  flag="$2"
+  shift 2
+  while [ $# -gt 0 ]; do
+    if [ "$1" = "$flag" ]; then
+      cp "$2" "$dir/$name"
+      return
+    fi
+    shift
+  done
+}
+case "$1 $2 $3" in
+  "auth list "*) cat "$here/fixtures/auth-list.json" ;;
+  "auth alias list") cat "$here/fixtures/alias-list.json" ;;
+  "gmail labels list") cat "$here/fixtures/labels.json" ;;
+  "gmail labels modify" | "gmail archive "* | "gmail trash "*) echo '{"ok":true}' ;;
+  "gmail search "*)
+    case "$account" in
+      you@example.com) cat "$here/fixtures/search-example-com.json" ;;
+      you@example.org) cat "$here/fixtures/search-example-org.json" ;;
+      broken@example.com)
+        echo '{"error":{"class":"auth_required","code":4,"message":"No auth for gmail broken@example.com."}}'
+        echo 'No auth for gmail broken@example.com.' >&2
+        exit 4
+        ;;
+      empty@example.com) exit 3 ;;
+    esac
+    ;;
+  "gmail thread get") cat "$here/fixtures/thread.json" ;;
+  "gmail raw "*) cat "$here/fixtures/raw.json" ;;
+  "gmail drafts create")
+    copy_file_argument body --body-file "$@"
+    echo '{"draftId":"r-1","message":{"id":"m-draft","threadId":"t-1"}}'
+    ;;
+  "calendar events "*) cat "$here/fixtures/events.json" ;;
+  *)
+    echo "fake-gog: unexpected arguments: $*" >&2
+    exit 1
+    ;;
+esac

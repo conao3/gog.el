@@ -1,0 +1,246 @@
+;;; gog-tests.el --- Test definitions for gog  -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026  Naoya Yamashita
+
+;; Author: Naoya Yamashita <conao3@gmail.com>
+;; URL: https://github.com/conao3/gog.el
+
+;; This program is free software: you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;;; Commentary:
+
+;; Test definitions for `gog'.  The tests that run gog use
+;; test/fake-gog, which returns the JSON in test/fixtures and records
+;; its arguments.
+
+;;; Code:
+
+(require 'cort)
+(require 'gog)
+(require 'gog-mail)
+
+(defvar gog-tests--directory
+  (file-name-directory (or load-file-name buffer-file-name))
+  "The directory of this file.")
+
+(defun gog-tests--file (dir name)
+  "Return the contents of NAME in DIR, or nil when it does not exist."
+  (let ((file (expand-file-name name dir)))
+    (when (file-exists-p file)
+      (with-temp-buffer
+        (insert-file-contents file)
+        (buffer-string)))))
+
+(defun gog-tests--calls (dir)
+  "Return the recorded gog calls in DIR as a list of lines."
+  (split-string (or (gog-tests--file dir "calls") "") "\n" t))
+
+(defmacro gog-tests--with-fake (dir &rest body)
+  "Run BODY with test/fake-gog as gog, binding DIR to its record directory."
+  (declare (indent 1))
+  `(let* ((,dir (make-temp-file "gog-tests-" t))
+          (process-environment (cons (concat "GOG_FAKE_DIR=" ,dir) process-environment))
+          (gog-program (expand-file-name "fake-gog" gog-tests--directory))
+          (gog-accounts nil)
+          (gog--aliases nil)
+          (gog-mail--labels nil))
+     (unwind-protect
+         (progn ,@body)
+       (delete-directory ,dir t))))
+
+(defun gog-tests--rejection (vow)
+  "Wait for VOW and return the reason it was rejected with, or nil."
+  (condition-case err
+      (progn (vow-wait vow 10) nil)
+    (error err)))
+
+
+;;; gog.el
+
+(cort-deftest gog/arguments
+  '((:equal (gog--arguments "me" '("gmail" "search" "in:inbox"))
+            '("--json" "--no-input" "--account" "me" "gmail" "search" "in:inbox"))
+    (:equal (gog--arguments nil '("auth" "list"))
+            '("--json" "--no-input" "auth" "list"))))
+
+(cort-deftest gog/error-data
+  '((:equal (gog--error-data '(vow-process-failed ("gog") exit 4 "No auth for gmail x.\n\nOAuth:\n"))
+            '("No auth for gmail x." 4 nil))
+    (:equal (gog--error-data '(vow-process-failed ("gog") exit 1 ""))
+            '("exited with code 1" 1 nil))))
+
+(cort-deftest gog/error-message
+  '((:equal (gog-error-message '(gog-error "No auth" 4 nil))
+            "No auth  (authorize again with `gog auth add <email>')")
+    (:equal (gog-error-message '(gog-error "Bad flag" 2 nil)) "Bad flag")))
+
+(cort-deftest gog/parse-time
+  '((:equal (format-time-string "%F %T" (gog-parse-time "2026-11-27T10:00:00-05:00") "UTC")
+            "2026-11-27 15:00:00")
+    (:equal (gog-parse-time "") nil)
+    (:equal (gog-parse-time nil) nil)))
+
+(cort-deftest gog/run
+  '((:equal (gog-tests--with-fake dir
+              (vow-wait (gog-account-list) 10))
+            '("you@example.com" "you@example.org"))
+    (:equal (gog-tests--with-fake dir
+              (vow-wait (gog-run "empty@example.com" "gmail" "search" "x") 10))
+            nil)
+    (:equal (gog-tests--with-fake dir
+              (gog-tests--rejection (gog-run "broken@example.com" "gmail" "search" "x")))
+            '(gog-error "No auth for gmail broken@example.com." 4 nil))
+    (:equal (gog-tests--with-fake dir
+              (vow-wait (gog-run "me" "auth" "list") 10)
+              (gog-tests--calls dir))
+            '("--json --no-input --account me auth list"))))
+
+(cort-deftest gog/run-all
+  '((:equal (gog-tests--with-fake dir
+              (mapcar (lambda (pair) (cons (car pair) (gog-result-error-p (cdr pair))))
+                      (vow-wait (gog-run-all '("you@example.org" "broken@example.com")
+                                             "gmail" "search" "in:inbox")
+                                10)))
+            '(("you@example.org" . nil) ("broken@example.com" . t)))))
+
+(cort-deftest gog/aliases
+  '((:equal (gog-tests--with-fake dir
+              (vow-wait (gog-load-aliases) 10)
+              (list (gog-account-label "you@example.com")
+                    (gog-account-label "you@example.org")
+                    (gog-account-label "other@example.com")))
+            '("me" "work" "other@example.com"))))
+
+
+;;; gog-mail.el: search
+
+(defun gog-tests--search (accounts)
+  "Run the search \"in:inbox\" for ACCOUNTS and return the search buffer."
+  (let ((buffer (generate-new-buffer "*gog-tests-search*")))
+    (with-current-buffer buffer
+      (gog-mail-search-mode)
+      (setq gog-mail--query "in:inbox")
+      (setq gog-mail--accounts accounts))
+    (vow-wait (gog-mail--search buffer) 10)
+    buffer))
+
+(cort-deftest gog-mail/short-from
+  '((:equal (gog-mail--short-from "Friend <friend@example.com>") "Friend")
+    (:equal (gog-mail--short-from "\"Team\" <team@example.org>") "Team")
+    (:equal (gog-mail--short-from "friend@example.com") "friend@example.com")))
+
+(cort-deftest gog-mail/search
+  '((:equal (gog-tests--with-fake dir
+              (with-current-buffer (gog-tests--search '("you@example.com" "you@example.org"))
+                (prog1 (mapcar (lambda (thread)
+                                 (list (gog-mail-thread-account thread)
+                                       (gog-mail-thread-id thread)))
+                               gog-mail--threads)
+                  (kill-buffer))))
+            '(("you@example.com" "t-1") ("you@example.org" "t-2") ("you@example.com" "t-3")))
+    (:equal (gog-tests--with-fake dir
+              (with-current-buffer (gog-tests--search '("you@example.com" "you@example.org"))
+                (prog1 gog-mail--tokens (kill-buffer))))
+            '(("you@example.com" . "page-2")))
+    (:equal (gog-tests--with-fake dir
+              (with-current-buffer (gog-tests--search '("you@example.org" "broken@example.com"))
+                (prog1 (list (length gog-mail--threads) (mapcar #'car gog-mail--errors))
+                  (kill-buffer))))
+            '(1 ("broken@example.com")))
+    (:equal (gog-tests--with-fake dir
+              (with-current-buffer (gog-tests--search '("you@example.com"))
+                (goto-char (point-min))
+                (forward-line 1)
+                (prog1 (let ((thread (tabulated-list-get-id)))
+                         (list (rfc2047-decode-string (gog-mail-thread-subject thread))
+                               (gog-mail--visible-labels thread)))
+                  (kill-buffer))))
+            '("こんにちは" "inbox Projects"))))
+
+(cort-deftest gog-mail/search-arguments
+  '((:equal (gog-tests--with-fake dir
+              (kill-buffer (gog-tests--search '("you@example.org")))
+              (seq-filter (lambda (call) (string-match-p "gmail search" call))
+                          (gog-tests--calls dir)))
+            '("--json --no-input --account you@example.org gmail search --max 50 -- in:inbox"))))
+
+(cort-deftest gog-mail/actions
+  '((:equal (gog-tests--with-fake dir
+              (with-current-buffer (gog-tests--search '("you@example.com"))
+                (goto-char (point-min))
+                (gog-mail-toggle-unread)
+                (vow-wait (vow-delay 0.3) 10)
+                (prog1 (list (gog-mail-thread-labels (tabulated-list-get-id))
+                             (car (last (gog-tests--calls dir))))
+                  (kill-buffer))))
+            '(("INBOX")
+              "--json --no-input --account you@example.com gmail labels modify t-1 --remove UNREAD"))
+    (:equal (gog-tests--with-fake dir
+              (with-current-buffer (gog-tests--search '("you@example.com"))
+                (goto-char (point-min))
+                (gog-mail-archive)
+                (vow-wait (vow-delay 0.3) 10)
+                (prog1 (list (gog-mail-thread-labels (car gog-mail--threads))
+                             (car (last (gog-tests--calls dir))))
+                  (kill-buffer))))
+            '(("UNREAD")
+              "--json --no-input --account you@example.com gmail archive --thread t-1"))))
+
+
+;;; gog-mail.el: messages
+
+(defun gog-tests--raw ()
+  "Return the RFC 822 text of test/fixtures/raw.json."
+  (let ((json (gog--parse-json
+               (gog-tests--file (expand-file-name "fixtures" gog-tests--directory) "raw.json"))))
+    (base64-decode-string (alist-get 'raw json) t)))
+
+(cort-deftest gog-mail/mime
+  '((:equal (let ((handle (gog-mail-dissect (gog-tests--raw))))
+              (mapcar #'mm-handle-media-type (gog-mail-body-parts handle)))
+            '("text/plain"))
+    (:equal (let ((gog-mail-prefer-html t)
+                  (handle (gog-mail-dissect (gog-tests--raw))))
+              (mapcar #'mm-handle-media-type (gog-mail-body-parts handle)))
+            '("text/html"))
+    (:equal (let ((handle (gog-mail-dissect (gog-tests--raw))))
+              (gog-mail-part-text (car (gog-mail-body-parts handle))))
+            "Shall we meet at noon?\nこんにちは\n")
+    (:equal (let ((handle (gog-mail-dissect (gog-tests--raw))))
+              (mapcar #'gog-mail--part-filename (gog-mail-attachments handle)))
+            '("menu.pdf"))))
+
+(cort-deftest gog-mail/show
+  '((:equal (gog-tests--with-fake dir
+              (let ((buffer (generate-new-buffer "*gog-tests-show*"))
+                    (gog-mail-mark-read-on-open nil))
+                (with-current-buffer buffer
+                  (gog-mail-show-mode)
+                  (setq gog-mail--thread
+                        (gog-mail-thread-create :account "you@example.com" :id "t-1"
+                                                :subject "Lunch on Friday" :labels '("INBOX"))))
+                (vow-wait (gog-mail--show buffer) 10)
+                (with-current-buffer buffer
+                  (prog1 (list (length gog-mail--messages)
+                               buffer-invisibility-spec
+                               (and (string-match-p "Shall we meet at noon\\?"
+                                                    (buffer-string))
+                                    t)
+                               (and (string-match-p "\\[attachment: menu.pdf"
+                                                    (buffer-string))
+                                    t))
+                    (kill-buffer)))))
+            '(2 ((gog-mail-message . 0)) t t))))
+
+;;; gog-tests.el ends here

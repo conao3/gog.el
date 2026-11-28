@@ -1,0 +1,9 @@
+;; Keg
+
+(source gnu melpa)
+
+(package
+ (gog
+  (recipe . (gog :fetcher github :repo "conao3/gog.el"))))
+
+(dev-dependency cort)

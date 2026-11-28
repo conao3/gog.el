@@ -1,0 +1,217 @@
+;;; gog.el --- Gmail and Google Calendar through the gog CLI  -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026  Naoya Yamashita
+
+;; Author: Naoya Yamashita <conao3@gmail.com>
+;; Version: 0.0.1
+;; Keywords: mail, calendar, comm
+;; Package-Requires: ((emacs "31.1") (vow "0.1.0"))
+;; URL: https://github.com/conao3/gog.el
+
+;; This program is free software: you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;;; Commentary:
+
+;; gog.el reads, organizes and drafts Gmail messages and Google
+;; Calendar events of several Google accounts from Emacs.  It runs the
+;; gog CLI (https://github.com/openclaw/gogcli) with `--json' for every
+;; request, so the accounts are the ones gog has authorized.
+;;
+;; Authorize the accounts with gog first:
+;;
+;;     gog auth credentials ~/Downloads/client_secret.json
+;;     gog auth add you@example.com --services gmail,calendar
+;;
+;; Then start with:
+;;
+;;     M-x gog-mail RET in:inbox RET
+;;
+;; This file holds the parts shared by the mail and calendar commands:
+;; running gog, the list of accounts and the error messages.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'parse-time)
+(require 'vow)
+
+(defgroup gog nil
+  "Gmail and Google Calendar through the gog CLI."
+  :group 'mail
+  :link '(url-link :tag "Github" "https://github.com/conao3/gog.el"))
+
+(defcustom gog-program "gog"
+  "The gog executable."
+  :type 'string)
+
+(defcustom gog-accounts nil
+  "Accounts that the commands read, as gog aliases or email addresses.
+When nil, use every account that `gog auth list' reports."
+  :type '(repeat string))
+
+(define-error 'gog-error "gog failed")
+
+(defvar gog--aliases nil
+  "Alist of (EMAIL . ALIAS) read from `gog auth alias list', or t if read.")
+
+
+;;; Running gog
+
+(defun gog--local-directory ()
+  "Return a local directory to run gog in."
+  (if (and (not (file-remote-p default-directory))
+           (file-directory-p default-directory))
+      default-directory
+    (expand-file-name "~/")))
+
+(defun gog--arguments (account args)
+  "Return the gog arguments for ACCOUNT and ARGS.
+ACCOUNT is an alias or an email address, or nil for no account."
+  (append (list "--json" "--no-input")
+          (and account (list "--account" account))
+          args))
+
+(defun gog--parse-json (string)
+  "Parse STRING as JSON into alists and lists, or return nil if it is empty."
+  (unless (string-empty-p (string-trim string))
+    (json-parse-string string
+                       :object-type 'alist
+                       :array-type 'list
+                       :null-object nil
+                       :false-object nil)))
+
+(defun gog--error-data (reason)
+  "Return the data of a `gog-error' for the rejection REASON of a gog run.
+The data is (MESSAGE CODE CLASS)."
+  (pcase reason
+    (`(vow-process-failed ,_command ,_status ,code ,stderr)
+     (let* ((json (ignore-errors (gog--parse-json stderr)))
+            (err (and (consp json) (alist-get 'error json))))
+       (list (or (alist-get 'message err)
+                 (car (split-string (or stderr "") "\n" t "[ \t]+"))
+                 (format "exited with code %s" code))
+             code
+             (alist-get 'class err))))
+    (`(,symbol . ,data) (list (error-message-string (cons symbol data)) nil nil))
+    (_ (list (format "%S" reason) nil nil))))
+
+(defun gog-run (account &rest args)
+  "Run gog for ACCOUNT with ARGS and return a vow for the parsed JSON.
+ACCOUNT is an alias or an email address, or nil.  `--json' and
+`--no-input' are added.  An exit with code 3 (no results) fulfills
+the vow with nil.  Other failures reject it with a `gog-error' whose
+data is (MESSAGE CODE CLASS)."
+  (let ((default-directory (gog--local-directory)))
+    (vow-then (apply #'vow-process gog-program (gog--arguments account args))
+              #'gog--parse-json
+              (lambda (reason)
+                (let ((data (gog--error-data reason)))
+                  (if (eql (nth 1 data) 3)
+                      nil
+                    (vow-rejected (cons 'gog-error data))))))))
+
+(defun gog-error-message (reason)
+  "Return a one-line message for the rejection REASON of a gog call."
+  (pcase reason
+    (`(gog-error ,message ,code . ,_)
+     (concat message
+             (pcase code
+               (4 "  (authorize again with `gog auth add <email>')")
+               (10 "  (set up the OAuth client with `gog auth credentials')")
+               (_ ""))))
+    (`(vow-buffer-killed . ,_) "buffer was killed")
+    (`(,symbol . ,data) (error-message-string (cons symbol data)))
+    (_ (format "%S" reason))))
+
+(defun gog-report (reason)
+  "Show the rejection REASON of a gog call in the echo area."
+  (unless (eq (car-safe reason) 'vow-buffer-killed)
+    (message "gog: %s" (gog-error-message reason))))
+
+(defun gog-with-text-file (text function)
+  "Write TEXT to a private temporary file and call FUNCTION with its name.
+FUNCTION returns a vow.  The file is deleted when the vow settles."
+  (let ((file (make-temp-file "gog-")))
+    (set-file-modes file #o600)
+    (let ((coding-system-for-write 'utf-8-unix))
+      (with-temp-file file
+        (insert text)))
+    (vow-finally (funcall function file)
+                 (lambda () (ignore-errors (delete-file file))))))
+
+
+;;; Accounts
+
+(defun gog-account-list ()
+  "Return a vow for the accounts to read.
+The value is `gog-accounts', or the email addresses of every account
+that gog has authorized."
+  (if gog-accounts
+      (vow-resolved gog-accounts)
+    (vow-then (gog-run nil "auth" "list")
+              (lambda (json)
+                (mapcar (lambda (account) (alist-get 'email account))
+                        (alist-get 'accounts json))))))
+
+(defun gog-load-aliases ()
+  "Return a vow that reads the gog aliases into `gog--aliases'."
+  (if gog--aliases
+      (vow-resolved gog--aliases)
+    (vow-then (gog-run nil "auth" "alias" "list")
+              (lambda (json)
+                (setq gog--aliases
+                      (or (mapcar (lambda (pair)
+                                    (cons (cdr pair) (symbol-name (car pair))))
+                                  (alist-get 'aliases json))
+                          t)))
+              (lambda (_) (setq gog--aliases t)))))
+
+(defun gog-account-label (account)
+  "Return a short label for ACCOUNT, its gog alias when it has one."
+  (or (and (consp gog--aliases) (cdr (assoc account gog--aliases)))
+      account))
+
+(defun gog-run-all (accounts &rest args)
+  "Run gog with ARGS for each of ACCOUNTS at once.
+Return a vow for a list of (ACCOUNT . RESULT) in the order of
+ACCOUNTS.  RESULT is the parsed JSON, or (gog-error MESSAGE CODE
+CLASS) when the run for that account failed."
+  (vow-all
+   (mapcar (lambda (account)
+             (vow-then (apply #'gog-run account args)
+                       (lambda (json) (cons account json))
+                       (lambda (reason)
+                         (cons account
+                               (if (eq (car-safe reason) 'gog-error)
+                                   reason
+                                 (cons 'gog-error (gog--error-data reason)))))))
+           accounts)))
+
+(defun gog-result-error-p (result)
+  "Return non-nil if RESULT from `gog-run-all' is an error."
+  (eq (car-safe result) 'gog-error))
+
+
+;;; Time
+
+(defun gog-parse-time (string)
+  "Return the Lisp time of the ISO 8601 STRING, or nil."
+  (and (stringp string)
+       (not (string-empty-p string))
+       (ignore-errors (parse-iso8601-time-string string))))
+
+(provide 'gog)
+
+;;; gog.el ends here

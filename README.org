@@ -1,0 +1,101 @@
+#+title: gog.el
+#+author: conao3
+
+[[https://elispore.conao3.com/?q=repo:conao3/gog.el][https://img.shields.io/badge/elispore-gog.el-c96442.svg?style=flat-square]]
+[[https://github.com/conao3/gog.el/blob/master/LICENSE][https://img.shields.io/github/license/conao3/gog.el.svg?style=flat-square]]
+[[https://github.com/conao3/gog.el/releases][https://img.shields.io/github/tag/conao3/gog.el.svg?style=flat-square]]
+[[https://github.com/conao3/gog.el/actions/workflows/ci.yml][https://github.com/conao3/gog.el/actions/workflows/ci.yml/badge.svg]]
+
+* Description
+Read, organize and draft Gmail messages of several Google accounts from Emacs, through the [[https://github.com/openclaw/gogcli][gog]] CLI.
+
+#+begin_example
+  M-x gog-mail RET in:inbox RET
+#+end_example
+
+lists the inbox threads of every account in one buffer, newest first:
+
+#+begin_example
+  Date        Account  From                       # Subject                              Labels
+  11-27 22:54 me       Friend                     2 Lunch on Friday                      inbox
+  11-27 20:25 work     Team                         Weekly notes                         inbox Projects
+#+end_example
+
+=RET= opens a thread.  Messages are rendered with the MIME code of Gnus (HTML through shr), and attachments can be saved.
+
+gog.el never sends mail.
+
+* Install
+gog.el needs Emacs 31.1, [[https://github.com/conao3/vow.el][vow]] and gog 0.48 or later with authorized accounts:
+
+#+begin_src shell
+  gog auth credentials ~/Downloads/client_secret.json
+  gog auth add you@example.com --services gmail,calendar
+#+end_src
+
+Install vow first, then gog.el:
+
+#+begin_src emacs-lisp
+  (leaf vow
+    :vc (:url "https://github.com/conao3/vow.el"))
+
+  (leaf gog
+    :vc (:url "https://github.com/conao3/gog.el")
+    :commands gog-mail)
+#+end_src
+
+* Usage
+** Search buffer
+=M-x gog-mail= reads a Gmail query (or a name from =gog-mail-saved-searches=) and searches every account.
+
+| Key       | Command                     |
+|-----------+-----------------------------|
+| =RET=     | Open the thread             |
+| =a=       | Archive                     |
+| =u=       | Toggle read and unread      |
+| =+= / =-= | Add or remove a label       |
+| =d=       | Move to the trash           |
+| =o=       | Open in Gmail in a browser  |
+| =l=       | Read the next page          |
+| =s=       | New search                  |
+| =g=       | Search again                |
+| =q=       | Quit                        |
+
+** Thread buffer
+Read messages are folded; the last message and unread messages are open.
+
+| Key         | Command                          |
+|-------------+----------------------------------|
+| =n= / =p=   | Next or previous message         |
+| =TAB=       | Fold or unfold the message       |
+| =w=         | Save the attachment at point     |
+| =a u + - d o= | Same as in the search buffer   |
+| =g=         | Read the thread again            |
+
+* Customize
+- =gog-program=: the gog executable (default ="gog"=).
+- =gog-accounts=: the accounts to read, as gog aliases or addresses.  When nil, every account in =gog auth list=.
+- =gog-mail-search-max=: threads per account and page (default 50).
+- =gog-mail-saved-searches=: names offered by =gog-mail=.
+- =gog-mail-mark-read-on-open=: mark a thread as read when it is opened (default t).
+- =gog-mail-prefer-html=: show the HTML part of a message instead of the plain text part.
+
+* Contribution
+Development uses [[https://nixos.org][Nix]] and [[https://github.com/conao3/keg.el][keg]].
+
+#+begin_src shell
+  nix develop                       # Enter the development shell
+  make check                        # Run lint and test
+  nix run                           # Start Emacs with gog.el loaded
+  nix fmt                           # Format the Nix files
+#+end_src
+
+* License
+#+begin_example
+  General Public License Version 3 (GPLv3)
+  Copyright (c) Naoya Yamashita - https://conao3.com
+  https://github.com/conao3/gog.el/blob/master/LICENSE
+#+end_example
+
+* Author
+- Naoya Yamashita ([[https://github.com/conao3][conao3]])
