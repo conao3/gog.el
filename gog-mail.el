@@ -289,18 +289,19 @@ threads have left the search since it ran (archived or trashed).
   (hl-line-mode 1)
   (tabulated-list-init-header))
 
-(defun gog-mail-format-time (time)
+(defun gog-mail-format-time (time &optional with-time)
   "Return TIME as a short date for a list.
 Today shows the time, the last week the weekday and time, this year
-the month and day, and earlier years the full date."
+the month and day, and earlier years the full date.  When WITH-TIME
+is non-nil, the dates of this year and earlier also show the time."
   (let ((days (- (time-to-days nil) (time-to-days time))))
     (cond
      ((= days 0) (format-time-string "%H:%M" time))
      ((= days 1) (format-time-string "Yest %H:%M" time))
      ((< days 7) (format-time-string "%a %H:%M" time))
      ((equal (format-time-string "%Y" time) (format-time-string "%Y"))
-      (format-time-string "%b %d" time))
-     (t (format-time-string "%Y-%m-%d" time)))))
+      (format-time-string (if with-time "%b %d %H:%M" "%b %d") time))
+     (t (format-time-string (if with-time "%Y-%m-%d %H:%M" "%Y-%m-%d") time)))))
 
 (defun gog-mail--format-date (thread)
   "Return the date of THREAD for a list, with the full date as `help-echo'."
@@ -344,7 +345,10 @@ the month and day, and earlier years the full date."
         (subject (rfc2047-decode-string (gog-mail-thread-subject thread))))
     (concat (if (string-empty-p labels)
                 ""
-              (propertize (concat labels " ") 'face (or face 'gog-mail-labels)))
+              (propertize (concat labels " ")
+                          'face (if (memq face '(gog-mail-dimmed gog-mail-trashed))
+                                    face
+                                  (if face (list 'gog-mail-labels face) 'gog-mail-labels))))
             (propertize (if (string-empty-p subject) "(no subject)" subject)
                         'face face))))
 
@@ -655,35 +659,87 @@ ADD and REMOVE are lists of label IDs or names.  Return a vow."
 
 ;;; Thread buffer
 
+(defcustom gog-mail-cited-lines-shown 3
+  "Number of lines of a long quote that stay visible when it is folded."
+  :type 'natnum
+  :group 'gog)
+
+(defcustom gog-mail-cited-lines-max 8
+  "Quotes longer than this many lines are folded."
+  :type 'natnum
+  :group 'gog)
+
+(defface gog-mail-message-heading
+  '((t :inherit header-line :extend t))
+  "Face for the heading line of each message in the thread buffer."
+  :group 'gog)
+
+(defface gog-mail-snippet
+  '((t :inherit shadow))
+  "Face for the snippet of a folded message."
+  :group 'gog)
+
+(defface gog-mail-button
+  '((t :inherit link))
+  "Face for attachment and quote buttons in the thread buffer."
+  :group 'gog)
+
 (defvar-local gog-mail--messages nil
-  "List of (ID HEADERS HANDLE START) for the messages of the thread buffer.")
+  "List of (ID HEADERS HANDLE START LABELS SNIPPET) for the thread buffer.")
+
+(defvar-local gog-mail--parent nil
+  "The search buffer that the thread buffer was opened from, or nil.")
+
+(defvar-local gog-mail--load-images nil
+  "Non-nil means the thread buffer loads remote images in HTML parts.")
+
+(defvar-local gog-mail--html nil
+  "Non-nil means the thread buffer prefers HTML parts.
+The initial value comes from `gog-mail-prefer-html'.")
 
 (defvar-keymap gog-mail-show-mode-map
   :doc "Keymap for `gog-mail-show-mode'."
   :parent special-mode-map
   "n" #'gog-mail-show-next-message
   "p" #'gog-mail-show-previous-message
+  "SPC" #'gog-mail-show-scroll-or-next
+  "DEL" #'gog-mail-show-scroll-back
+  "S-SPC" #'gog-mail-show-scroll-back
   "TAB" #'gog-mail-show-toggle-message
+  "<backtab>" #'gog-mail-show-previous-button
+  "M-n" #'gog-mail-show-next-thread
+  "M-p" #'gog-mail-show-previous-thread
   "a" #'gog-mail-archive
   "u" #'gog-mail-toggle-unread
+  "*" #'gog-mail-toggle-star
   "+" #'gog-mail-add-label
   "-" #'gog-mail-remove-label
   "d" #'gog-mail-trash
   "o" #'gog-mail-browse
   "w" #'gog-mail-show-save-part
+  "i" #'gog-mail-show-load-images
+  "H" #'gog-mail-show-toggle-html
   "r" #'gog-mail-reply
   "R" #'gog-mail-reply-all
   "f" #'gog-mail-forward
   "c" #'gog-mail-compose
-  "g" #'revert-buffer)
+  "g" #'revert-buffer
+  "q" #'gog-mail-show-quit)
 
 (define-derived-mode gog-mail-show-mode special-mode "Gog-Thread"
   "Major mode for the messages of one Gmail thread.
+Read messages are folded to a heading and a snippet; the last message
+and unread messages are open.  Remote images in HTML parts are not
+loaded until \\<gog-mail-show-mode-map>\\[gog-mail-show-load-images] is pressed.
 
 \\{gog-mail-show-mode-map}"
   (setq-local revert-buffer-function #'gog-mail--show-revert)
   (setq-local buffer-invisibility-spec nil)
   (setq-local truncate-lines nil)
+  (setq-local gog-mail--html gog-mail-prefer-html)
+  (setq-local imenu-create-index-function #'gog-mail--imenu-index)
+  (setq-local bookmark-make-record-function #'gog-mail--show-bookmark-record)
+  (visual-line-mode 1)
   (add-hook 'kill-buffer-hook #'gog-mail--destroy-handles nil t))
 
 (defun gog-mail--destroy-handles ()
@@ -719,8 +775,9 @@ RAW is a unibyte string, possibly with CRLF line ends."
 (defun gog-mail--alternative-choice (handle)
   "Return the part of the multipart/alternative HANDLE to show."
   (let* ((parts (cdr handle))
-         (want (if gog-mail-prefer-html "text/html" "text/plain"))
-         (other (if gog-mail-prefer-html "text/plain" "text/html")))
+         (html (if (local-variable-p 'gog-mail--html) gog-mail--html gog-mail-prefer-html))
+         (want (if html "text/html" "text/plain"))
+         (other (if html "text/plain" "text/html")))
     (or (seq-find (lambda (part)
                     (and (not (stringp (car part)))
                          (equal (mm-handle-media-type part) want)))
@@ -758,12 +815,88 @@ Attachments are left out."
       (mail-content-type-get (mm-handle-type part) 'name)
       (replace-regexp-in-string "/" "." (mm-handle-media-type part))))
 
+(defvar-local gog-mail--fold-count 0
+  "Counter that makes the invisibility symbols of quotes unique.")
+
+(defun gog-mail--add-invisible (start end spec)
+  "Add SPEC to the `invisible' property of the text from START to END.
+Text that already has an `invisible' property keeps it, so the text
+is hidden when any of its symbols is in `buffer-invisibility-spec'."
+  (let ((pos start))
+    (while (< pos end)
+      (let ((next (next-single-property-change pos 'invisible nil end))
+            (old (get-text-property pos 'invisible)))
+        (put-text-property pos next 'invisible
+                           (cons spec (if (listp old) old (list old))))
+        (setq pos next)))))
+
+(defun gog-mail--quote-depth (line)
+  "Return the quote depth of LINE, the number of leading \">\"."
+  (if (string-match "\\`\\(?:[ \t]*>\\)+" line)
+      (cl-count ?> (match-string 0 line))
+    0))
+
+(defun gog-mail--toggle-quote (button)
+  "Show or hide the folded quote of BUTTON."
+  (let ((spec (button-get button 'gog-mail-spec)))
+    (if (memq spec buffer-invisibility-spec)
+        (progn (remove-from-invisibility-spec spec)
+               (button-put button 'display "[hide quote]"))
+      (add-to-invisibility-spec spec)
+      (button-put button 'display (button-get button 'gog-mail-label)))
+    (force-window-update (current-buffer))))
+
+(defun gog-mail--wash-quotes (start end)
+  "Give quote faces to the lines between START and END and fold long quotes."
+  (save-excursion
+    (goto-char start)
+    (let ((block-start nil) (block-lines 0))
+      (cl-flet ((finish ()
+                  (when (and block-start (> block-lines gog-mail-cited-lines-max))
+                    (save-excursion
+                      (goto-char block-start)
+                      (forward-line gog-mail-cited-lines-shown)
+                      (let* ((hidden-start (point))
+                             (hidden (- block-lines gog-mail-cited-lines-shown))
+                             (spec (intern (format "gog-mail-quote-%d"
+                                                   (cl-incf gog-mail--fold-count))))
+                             (label (format "[%d more quoted lines]" hidden)))
+                        (goto-char (line-end-position (1+ hidden)))
+                        (gog-mail--add-invisible hidden-start (min (1+ (point)) (point-max))
+                                                 spec)
+                        (add-to-invisibility-spec spec)
+                        (goto-char hidden-start)
+                        (insert-text-button " " 'display label
+                                            'gog-mail-label label
+                                            'gog-mail-spec spec
+                                            'face 'gog-mail-button
+                                            'follow-link t
+                                            'action #'gog-mail--toggle-quote
+                                            'help-echo "Show or hide the quote")
+                        (insert "\n"))))
+                  (setq block-start nil block-lines 0)))
+        (while (< (point) (min end (point-max)))
+          (let* ((line (buffer-substring-no-properties (line-beginning-position) (line-end-position)))
+                 (depth (gog-mail--quote-depth line)))
+            (if (> depth 0)
+                (progn
+                  (add-face-text-property (line-beginning-position) (line-end-position)
+                                          (intern (format "message-cited-text-%d"
+                                                          (1+ (mod (1- depth) 4)))))
+                  (unless block-start (setq block-start (point)))
+                  (cl-incf block-lines))
+              (finish)))
+          (forward-line 1))
+        (finish)))))
+
 (defun gog-mail--insert-part (part)
   "Insert the body PART at point."
   (let ((type (mm-handle-media-type part)))
     (cond
      ((equal type "text/html")
-      (let ((start (point)))
+      (let ((start (point))
+            (shr-blocked-images (if gog-mail--load-images nil "."))
+            (untrusted-content t))
         (insert (gog-mail-part-text part))
         (save-restriction
           (narrow-to-region start (point))
@@ -771,7 +904,9 @@ Attachments are left out."
             (delete-region (point-min) (point-max))
             (shr-insert-document dom)))))
      ((string-prefix-p "text/" type)
-      (insert (string-trim-right (gog-mail-part-text part)) "\n"))
+      (let ((start (point)))
+        (insert (string-trim-right (gog-mail-part-text part)) "\n")
+        (gog-mail--wash-quotes start (point))))
      (t nil))))
 
 (defun gog-mail--header (headers name)
@@ -785,47 +920,70 @@ Attachments are left out."
   "Return the invisibility symbol of the body of the message at INDEX."
   (intern (format "gog-mail-message-%d" index)))
 
-(defun gog-mail--insert-message (index id headers labels handle collapsed)
-  "Insert the message ID at INDEX with HEADERS, LABELS and HANDLE.
-When COLLAPSED is non-nil, hide the body.  Return the start of the
-message."
-  (let ((start (point))
-        (spec (gog-mail--fold-symbol index)))
-    (insert (propertize (or (gog-mail--short-from
-                             (or (gog-mail--header headers "From") ""))
-                            "")
-                        'face 'bold)
-            "  "
-            (or (gog-mail--header headers "Date") "")
-            (if (member "UNREAD" labels)
-                (propertize "  unread" 'face 'gog-mail-unread)
-              "")
-            "\n")
+(defun gog-mail--snippet-symbol (index)
+  "Return the invisibility symbol of the snippet of the message at INDEX."
+  (intern (format "gog-mail-snippet-%d" index)))
+
+(defun gog-mail--message-time (headers)
+  "Return the Lisp time of the Date header in HEADERS, or nil."
+  (when-let* ((date (gog-mail--header headers "Date")))
+    (ignore-errors (date-to-time date))))
+
+(defun gog-mail--insert-attachment (part)
+  "Insert a button that saves the attachment PART."
+  (let ((size (length (mm-get-part part))))
+    (insert-text-button (format "[%s  %s, %s]"
+                                (gog-mail--part-filename part)
+                                (mm-handle-media-type part)
+                                (file-size-human-readable size nil " " "B"))
+                        'face 'gog-mail-button
+                        'follow-link t
+                        'gog-mail-part part
+                        'action (lambda (button)
+                                  (mm-save-part (button-get button 'gog-mail-part)))
+                        'help-echo "Save the attachment")
+    (insert "\n")))
+
+(defun gog-mail--insert-message (index id headers labels handle collapsed &optional snippet)
+  "Insert the message ID at INDEX with HEADERS, LABELS, HANDLE and SNIPPET.
+When COLLAPSED is non-nil, hide the body and show SNIPPET.  Return
+the start of the message."
+  (let* ((start (point))
+         (body-spec (gog-mail--fold-symbol index))
+         (snippet-spec (gog-mail--snippet-symbol index))
+         (time (gog-mail--message-time headers))
+         (date (if time (gog-mail-format-time time t) (or (gog-mail--header headers "Date") "")))
+         (unread (member "UNREAD" labels)))
+    (insert (propertize (concat " "
+                                (gog-mail--short-from (or (gog-mail--header headers "From") ""))
+                                (if unread "  (unread)" ""))
+                        'face (if unread
+                                  '(bold gog-mail-message-heading)
+                                'gog-mail-message-heading))
+            (propertize " " 'display `(space :align-to (- right ,(+ 2 (string-width date))))
+                        'face 'gog-mail-message-heading)
+            (propertize (concat date " ") 'face 'gog-mail-message-heading
+                        'help-echo (and time (format-time-string "%Y-%m-%d %a %H:%M:%S" time)))
+            (propertize "\n" 'face 'gog-mail-message-heading))
+    (let ((snippet-start (point))
+          (snippet (string-trim (or snippet ""))))
+      (unless (string-empty-p snippet)
+        (insert (propertize (concat " " snippet "\n") 'face 'gog-mail-snippet))
+        (gog-mail--add-invisible snippet-start (point) snippet-spec)))
     (let ((body-start (point)))
-      (dolist (name '("From" "To" "Cc" "Subject"))
+      (dolist (name '("From" "To" "Cc" "Date"))
         (when-let* ((value (gog-mail--header headers name)))
           (insert (propertize (concat name ": ") 'face 'gog-mail-header-name)
-                  (if (equal name "Subject")
-                      (propertize value 'face 'gog-mail-subject)
-                    value)
-                  "\n")))
+                  value "\n")))
       (insert "\n")
       (dolist (part (gog-mail-body-parts handle))
         (gog-mail--insert-part part))
-      (let ((attachments (gog-mail-attachments handle)))
-        (when attachments
-          (insert "\n")
-          (dolist (part attachments)
-            (insert (propertize (format "[attachment: %s (%s)]"
-                                        (gog-mail--part-filename part)
-                                        (mm-handle-media-type part))
-                                'gog-mail-part part
-                                'face 'link)
-                    "\n"))))
+      (when-let* ((attachments (gog-mail-attachments handle)))
+        (insert "\n")
+        (mapc #'gog-mail--insert-attachment attachments))
       (insert "\n")
-      (put-text-property body-start (point) 'invisible spec)
-      (when collapsed
-        (add-to-invisibility-spec spec)))
+      (gog-mail--add-invisible body-start (point) body-spec))
+    (add-to-invisibility-spec (if collapsed body-spec snippet-spec))
     (put-text-property start (point) 'gog-mail-message id)
     start))
 
@@ -834,6 +992,52 @@ message."
   (vow-then (gog-run account "gmail" "raw" id "--format" "raw")
             (lambda (json)
               (base64-decode-string (alist-get 'raw json) t))))
+
+(defun gog-mail--show-render ()
+  "Draw the messages of the thread buffer from `gog-mail--messages'."
+  (let* ((inhibit-read-only t)
+         (thread gog-mail--thread)
+         (last (1- (length gog-mail--messages)))
+         (open (let (result)
+                 (dolist (spec buffer-invisibility-spec result)
+                   (when (and (symbolp spec)
+                              (string-prefix-p "gog-mail-snippet-" (symbol-name spec)))
+                     (push (string-to-number (substring (symbol-name spec) 17)) result)))))
+         (first-render (null (get-text-property (point-min) 'gog-mail-rendered)))
+         (index 0)
+         (point-index (gog-mail--message-index-at (point)))
+         first-open)
+    (erase-buffer)
+    (setq buffer-invisibility-spec nil)
+    (setq gog-mail--fold-count 0)
+    (setq header-line-format
+          (list " "
+                (propertize (rfc2047-decode-string (gog-mail-thread-subject thread))
+                            'face 'gog-mail-subject)
+                "  "
+                (propertize (gog-account-label (gog-mail-thread-account thread))
+                            'face 'gog-mail-account)
+                (propertize (format "  %d message%s" (length gog-mail--messages)
+                                    (if (= (length gog-mail--messages) 1) "" "s"))
+                            'face 'shadow)))
+    (setq gog-mail--messages
+          (mapcar
+           (lambda (message)
+             (pcase-let* ((`(,id ,headers ,handle ,_start ,labels ,snippet) message)
+                          (collapsed (if first-render
+                                         (not (or (= index last) (member "UNREAD" labels)))
+                                       (not (memq index open))))
+                          (start (gog-mail--insert-message
+                                  index id headers labels handle collapsed snippet)))
+               (unless (or collapsed first-open)
+                 (setq first-open start))
+               (cl-incf index)
+               (list id headers handle start labels snippet)))
+           gog-mail--messages))
+    (put-text-property (point-min) (min (1+ (point-min)) (point-max)) 'gog-mail-rendered t)
+    (goto-char (or (and point-index (nth 3 (nth point-index gog-mail--messages)))
+                   first-open
+                   (point-min)))))
 
 (vow-defun gog-mail--show (buffer)
   "Read the thread of BUFFER and show its messages."
@@ -847,35 +1051,20 @@ message."
                                            messages)))))
     (when (buffer-live-p buffer)
       (with-current-buffer buffer
-        (let ((inhibit-read-only t)
-              (last (1- (length messages)))
-              (index 0)
-              first-open)
-          (gog-mail--destroy-handles)
-          (erase-buffer)
-          (setq buffer-invisibility-spec nil)
-          (setq gog-mail--messages nil)
-          (insert (propertize (rfc2047-decode-string (gog-mail-thread-subject thread))
-                              'face 'gog-mail-subject)
-                  "  "
-                  (propertize (gog-account-label account) 'face 'gog-mail-account)
-                  "\n\n")
-          (cl-mapc
-           (lambda (message raw)
-             (let* ((id (alist-get 'id message))
-                    (labels (alist-get 'labelIds message))
-                    (headers (alist-get 'headers (alist-get 'payload message)))
-                    (handle (gog-mail-dissect raw))
-                    (collapsed (not (or (= index last) (member "UNREAD" labels))))
-                    (start (gog-mail--insert-message index id headers labels handle collapsed)))
-               (unless (or collapsed first-open)
-                 (setq first-open start))
-               (push (list id headers handle start) gog-mail--messages)
-               (cl-incf index)))
-           messages raws)
-          (setq gog-mail--messages (nreverse gog-mail--messages))
-          (setq mode-line-process nil)
-          (goto-char (or first-open (point-min))))))
+        (gog-mail--destroy-handles)
+        (setq gog-mail--messages
+              (cl-mapcar (lambda (message raw)
+                           (list (alist-get 'id message)
+                                 (alist-get 'headers (alist-get 'payload message))
+                                 (gog-mail-dissect raw)
+                                 nil
+                                 (alist-get 'labelIds message)
+                                 (alist-get 'snippet message)))
+                         messages raws))
+        (let ((inhibit-read-only t))
+          (remove-text-properties (point-min) (point-max) '(gog-mail-rendered nil)))
+        (gog-mail--show-render)
+        (setq mode-line-process nil)))
     (when (and gog-mail-mark-read-on-open
                (seq-some (lambda (message) (member "UNREAD" (alist-get 'labelIds message)))
                          messages))
@@ -885,19 +1074,30 @@ message."
 (defun gog-mail--show-revert (&rest _)
   "Read the thread of the current buffer again."
   (setq mode-line-process ":loading")
-  (vow-catch (gog-mail--show (current-buffer)) #'gog-report))
+  (vow-catch (gog-mail--show (current-buffer))
+             (let ((buffer (current-buffer)))
+               (lambda (reason)
+                 (when (buffer-live-p buffer)
+                   (with-current-buffer buffer
+                     (setq mode-line-process ":error")))
+                 (gog-report reason)))))
 
-(defun gog-mail-show-thread (thread)
-  "Show the messages of THREAD, a `gog-mail-thread'."
+(defun gog-mail-show-thread (thread &optional parent)
+  "Show the messages of THREAD, a `gog-mail-thread'.
+PARENT is the list buffer it was opened from."
   (let ((buffer (get-buffer-create
                  (format "*gog-thread: %s*"
-                         (rfc2047-decode-string (gog-mail-thread-subject thread))))))
+                         (truncate-string-to-width
+                          (rfc2047-decode-string (gog-mail-thread-subject thread)) 40 nil nil t)))))
     (with-current-buffer buffer
-      (gog-mail-show-mode)
+      (unless (derived-mode-p 'gog-mail-show-mode)
+        (gog-mail-show-mode))
       (setq gog-mail--thread thread)
+      (setq gog-mail--parent parent)
       (let ((inhibit-read-only t))
         (erase-buffer)
-        (insert "Loading...\n")))
+        (setq gog-mail--messages nil)
+        (insert (propertize "Loading..." 'face 'gog-mail-footer) "\n")))
     (pop-to-buffer-same-window buffer)
     (with-current-buffer buffer
       (gog-mail--show-revert))
@@ -906,18 +1106,42 @@ message."
 (defun gog-mail-search-show-thread ()
   "Show the messages of the thread at point."
   (interactive nil gog-mail-search-mode)
-  (gog-mail-show-thread (gog-mail--current-thread)))
+  (gog-mail-show-thread (gog-mail--current-thread) (current-buffer)))
 
 (defun gog-mail--message-starts ()
   "Return the start positions of the messages in the thread buffer."
   (mapcar (lambda (message) (nth 3 message)) gog-mail--messages))
+
+(defun gog-mail--message-index-at (pos)
+  "Return the index of the message that contains POS."
+  (let ((index nil))
+    (cl-loop for start in (gog-mail--message-starts)
+             for i from 0
+             when (and start (>= pos start)) do (setq index i))
+    index))
+
+(defun gog-mail--message-open-p (index)
+  "Return non-nil if the message at INDEX is unfolded."
+  (not (memq (gog-mail--fold-symbol index) buffer-invisibility-spec)))
+
+(defun gog-mail--set-message-open (index open)
+  "Unfold the message at INDEX when OPEN is non-nil, fold it otherwise."
+  (let ((body (gog-mail--fold-symbol index))
+        (snippet (gog-mail--snippet-symbol index)))
+    (if open
+        (progn (remove-from-invisibility-spec body)
+               (add-to-invisibility-spec snippet))
+      (remove-from-invisibility-spec snippet)
+      (add-to-invisibility-spec body))
+    (force-window-update (current-buffer))))
 
 (defun gog-mail-show-next-message ()
   "Move to the next message of the thread."
   (interactive nil gog-mail-show-mode)
   (if-let* ((next (seq-find (lambda (start) (> start (point)))
                             (gog-mail--message-starts))))
-      (goto-char next)
+      (progn (goto-char next)
+             (recenter 0))
     (message "gog-mail: last message")))
 
 (defun gog-mail-show-previous-message ()
@@ -925,26 +1149,92 @@ message."
   (interactive nil gog-mail-show-mode)
   (if-let* ((previous (seq-find (lambda (start) (< start (point)))
                                 (reverse (gog-mail--message-starts)))))
-      (goto-char previous)
+      (progn (goto-char previous)
+             (recenter 0))
     (message "gog-mail: first message")))
 
-(defun gog-mail--message-index-at (pos)
-  "Return the index of the message that contains POS."
-  (let ((index nil))
-    (cl-loop for start in (gog-mail--message-starts)
-             for i from 0
-             when (>= pos start) do (setq index i))
-    index))
-
 (defun gog-mail-show-toggle-message ()
-  "Show or hide the body of the message at point."
+  "Fold or unfold the message at point, or press the button at point."
   (interactive nil gog-mail-show-mode)
-  (when-let* ((index (gog-mail--message-index-at (point))))
-    (let ((spec (gog-mail--fold-symbol index)))
-      (if (memq spec buffer-invisibility-spec)
-          (remove-from-invisibility-spec spec)
-        (add-to-invisibility-spec spec))
+  (if-let* ((button (button-at (point))))
+      (button-activate button)
+    (when-let* ((index (gog-mail--message-index-at (point))))
+      (gog-mail--set-message-open index (not (gog-mail--message-open-p index)))
       (goto-char (nth index (gog-mail--message-starts))))))
+
+(defun gog-mail-show-previous-button ()
+  "Move to the previous button."
+  (interactive nil gog-mail-show-mode)
+  (backward-button 1 t))
+
+(defun gog-mail-show-scroll-or-next ()
+  "Scroll the thread; at its end, open the next message or thread."
+  (interactive nil gog-mail-show-mode)
+  (cond
+   ((not (pos-visible-in-window-p (point-max)))
+    (scroll-up-command))
+   ((when-let* ((next (seq-position (gog-mail--message-starts) nil
+                                    (lambda (start _) (> start (point))))))
+      (gog-mail--set-message-open next t)
+      (goto-char (nth next (gog-mail--message-starts)))
+      (recenter 0)
+      t))
+   ((buffer-live-p gog-mail--parent)
+    (gog-mail-show-next-thread))
+   (t (message "gog-mail: end of the thread"))))
+
+(defun gog-mail-show-scroll-back ()
+  "Scroll the thread back."
+  (interactive nil gog-mail-show-mode)
+  (scroll-down-command))
+
+(defun gog-mail--show-sibling (offset)
+  "Show the thread OFFSET lines away from this one in the parent list."
+  (let ((parent gog-mail--parent)
+        (key (gog-mail--thread-key gog-mail--thread))
+        (this (current-buffer)))
+    (unless (buffer-live-p parent)
+      (user-error "This thread was not opened from a list"))
+    (let ((thread
+           (with-current-buffer parent
+             (goto-char (point-min))
+             (while (and (not (eobp))
+                         (not (equal (gog-mail--line-key) key)))
+               (forward-line 1))
+             (forward-line offset)
+             (gog-mail--line-thread))))
+      (unless thread
+        (user-error "No %s thread" (if (> offset 0) "next" "previous")))
+      (gog-mail-show-thread thread parent)
+      (kill-buffer this))))
+
+(defun gog-mail--line-key ()
+  "Return the thread key of the line at point in a list buffer."
+  (if (derived-mode-p 'gog-mail-search-mode)
+      (tabulated-list-get-id)
+    (when-let* ((thread (get-text-property (point) 'gog-mail-thread)))
+      (gog-mail--thread-key thread))))
+
+(defun gog-mail--line-thread ()
+  "Return the thread of the line at point in a list buffer."
+  (if (derived-mode-p 'gog-mail-search-mode)
+      (and (tabulated-list-get-id) (gog-mail--find-thread (tabulated-list-get-id)))
+    (get-text-property (point) 'gog-mail-thread)))
+
+(defun gog-mail-show-next-thread ()
+  "Show the next thread of the list this thread was opened from."
+  (interactive nil gog-mail-show-mode)
+  (gog-mail--show-sibling 1))
+
+(defun gog-mail-show-previous-thread ()
+  "Show the previous thread of the list this thread was opened from."
+  (interactive nil gog-mail-show-mode)
+  (gog-mail--show-sibling -1))
+
+(defun gog-mail-show-quit ()
+  "Quit the thread window and kill the thread buffer."
+  (interactive nil gog-mail-show-mode)
+  (quit-window t))
 
 (defun gog-mail-show-save-part ()
   "Save the attachment at point to a file."
@@ -952,6 +1242,50 @@ message."
   (let ((part (or (get-text-property (point) 'gog-mail-part)
                   (user-error "No attachment at point"))))
     (mm-save-part part)))
+
+(defun gog-mail-show-load-images ()
+  "Draw the thread again with the remote images of HTML parts."
+  (interactive nil gog-mail-show-mode)
+  (setq gog-mail--load-images t)
+  (gog-mail--show-render)
+  (message "gog-mail: remote images are loaded in this thread"))
+
+(defun gog-mail-show-toggle-html ()
+  "Switch between the plain text and HTML parts of the messages."
+  (interactive nil gog-mail-show-mode)
+  (setq gog-mail--html (not gog-mail--html))
+  (gog-mail--show-render)
+  (message "gog-mail: showing %s parts" (if gog-mail--html "HTML" "plain text")))
+
+(defun gog-mail--imenu-index ()
+  "Return an imenu index of the messages of the thread buffer."
+  (mapcar (lambda (message)
+            (cons (format "%s  %s"
+                          (gog-mail--short-from (or (gog-mail--header (nth 1 message) "From") ""))
+                          (or (gog-mail--header (nth 1 message) "Date") ""))
+                  (nth 3 message)))
+          gog-mail--messages))
+
+(defun gog-mail--show-bookmark-record ()
+  "Return a bookmark record that opens the thread of the current buffer."
+  (let ((thread gog-mail--thread))
+    `(,(format "gog-thread: %s" (rfc2047-decode-string (gog-mail-thread-subject thread)))
+      (account . ,(gog-mail-thread-account thread))
+      (thread-id . ,(gog-mail-thread-id thread))
+      (subject . ,(gog-mail-thread-subject thread))
+      (handler . gog-mail-show-bookmark-jump))))
+
+;;;###autoload
+(defun gog-mail-show-bookmark-jump (bookmark)
+  "Open the thread of BOOKMARK."
+  (set-buffer (save-window-excursion
+                (gog-mail-show-thread
+                 (gog-mail-thread-create :account (bookmark-prop-get bookmark 'account)
+                                         :id (bookmark-prop-get bookmark 'thread-id)
+                                         :subject (or (bookmark-prop-get bookmark 'subject) "")
+                                         :labels nil :count 1)))))
+
+(put 'gog-mail-show-bookmark-jump 'bookmark-handler-type "Gog-Thread")
 
 
 ;;; Drafts

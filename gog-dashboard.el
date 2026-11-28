@@ -226,7 +226,7 @@
   (interactive nil gog-dashboard-mode)
   (cond
    ((get-text-property (point) 'gog-mail-thread)
-    (gog-mail-show-thread (get-text-property (point) 'gog-mail-thread)))
+    (gog-mail-show-thread (get-text-property (point) 'gog-mail-thread) (current-buffer)))
    ((get-text-property (point) 'gog-calendar-event)
     (gog-calendar-show-event))
    (t (user-error "No thread or event here"))))

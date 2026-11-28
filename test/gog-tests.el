@@ -240,21 +240,15 @@
                                buffer-invisibility-spec
                                (progn (goto-char (point-min))
                                       (search-forward "Shall we meet")
-                                      (invisible-p (point)))
-                               (progn (goto-char (nth 3 (nth 1 gog-mail--messages)))
-                                      (forward-line 1)
                                       (and (invisible-p (point)) t))
-                               (progn (goto-char (nth 3 (nth 0 gog-mail--messages)))
-                                      (forward-line 1)
+                               (progn (goto-char (point-max))
+                                      (search-backward "Shall we meet")
                                       (and (invisible-p (point)) t))
-                               (and (string-match-p "Shall we meet at noon\\?"
-                                                    (buffer-string))
-                                    t)
-                               (and (string-match-p "\\[attachment: menu.pdf"
+                               (and (string-match-p "\\[menu.pdf  application/pdf, 13 B\\]"
                                                     (buffer-string))
                                     t))
                     (kill-buffer)))))
-            '(2 (gog-mail-message-0) t nil t t t))))
+            '(2 (gog-mail-snippet-1 gog-mail-message-0) t nil t))))
 
 
 ;;; gog-mail.el: drafts
