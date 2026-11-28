@@ -237,6 +237,9 @@ The week starts on `calendar-week-start-day'."
 (defvar-local gog-calendar--loading nil
   "Non-nil while the calendar buffer waits for gog.")
 
+(defvar-local gog-calendar--target nil
+  "A Lisp time whose day point moves to after the events are read.")
+
 (defvar-local gog-calendar--errors nil
   "Alist of (ACCOUNT . MESSAGE) for accounts whose events failed to load.")
 
@@ -399,7 +402,10 @@ the events."
             (setq gog-calendar--errors errors)
             (setq gog-calendar--loading nil)
             (setq mode-line-process (format ":%d" (length events)))
-            (gog-calendar--render)))))))
+            (gog-calendar--render)
+            (when gog-calendar--target
+              (gog-calendar--goto-day gog-calendar--target)
+              (setq gog-calendar--target nil))))))))
 
 (defun gog-calendar--revert (&rest _)
   "Read the events of the calendar buffer again."
@@ -433,8 +439,8 @@ The week contains DATE, a Lisp time, or today."
                (lambda (accounts)
                  (with-current-buffer buffer
                    (setq gog-calendar--accounts accounts)
-                   (gog-calendar--revert)
-                   (gog-calendar--goto-day (or date (current-time))))))
+                   (setq gog-calendar--target (or date (current-time)))
+                   (gog-calendar--revert))))
      #'gog-report)
     buffer))
 
@@ -477,19 +483,21 @@ The week contains DATE, a Lisp time, or today."
   "Show this week and move to today."
   (interactive nil gog-calendar-mode)
   (let ((start (gog-calendar-week-start nil)))
-    (unless (time-equal-p start gog-calendar--start)
+    (if (time-equal-p start gog-calendar--start)
+        (gog-calendar--goto-day (current-time))
       (setq gog-calendar--start start)
-      (gog-calendar--move 0))
-    (gog-calendar--goto-day (current-time))))
+      (setq gog-calendar--target (current-time))
+      (gog-calendar--move 0))))
 
 (defun gog-calendar-goto-date (date)
   "Show the week of DATE and move to it."
   (interactive (list (org-read-date nil t nil "Go to date: ")) gog-calendar-mode)
   (let ((start (gog-calendar-week-start date)))
-    (unless (time-equal-p start gog-calendar--start)
+    (if (time-equal-p start gog-calendar--start)
+        (gog-calendar--goto-day date)
       (setq gog-calendar--start start)
-      (gog-calendar--move 0))
-    (gog-calendar--goto-day date)))
+      (setq gog-calendar--target date)
+      (gog-calendar--move 0))))
 
 (defun gog-calendar--bookmark-record ()
   "Return a bookmark record that opens the calendar buffer."

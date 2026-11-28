@@ -205,9 +205,11 @@
                 (gog-mail-archive)
                 (vow-wait (vow-delay 0.3) 10)
                 (prog1 (list (gog-mail-thread-labels (car gog-mail--threads))
+                             (gog-mail--thread-face (car gog-mail--threads))
+                             (gog-mail--thread-face (cadr gog-mail--threads))
                              (car (last (gog-tests--calls dir))))
                   (kill-buffer))))
-            '(("UNREAD")
+            '(("UNREAD") gog-mail-dimmed nil
               "--json --no-input --account you@example.com gmail archive --thread t-1"))))
 
 
@@ -409,16 +411,18 @@
                   (with-current-buffer buffer
                     (gog-calendar-mode)
                     (setq gog-calendar--start (gog-calendar--parse-date "2026-11-23"))
-                    (setq gog-calendar--accounts '("you@example.com")))
+                    (setq gog-calendar--accounts '("you@example.com"))
+                    (setq gog-calendar--target (gog-calendar--parse-date "2026-11-27")))
                   (vow-wait (gog-calendar--load buffer) 10)
                   (with-current-buffer buffer
-                    (prog1 (list (and (string-match-p "Fri 2026-11-27[a-z ]*\n  all-day      me       Personal         Trip\n  all-day      me       Holidays         Holiday\n  14:00-15:00  me       Personal         Design review  @ Room 1"
+                    (prog1 (list (looking-at-p "Fri 2026-11-27")
+                                 (and (string-match-p "Fri 2026-11-27[a-z ]*\n  all-day      me       Personal         Trip\n  all-day      me       Holidays         Holiday\n  14:00-15:00  me       Personal         Design review  @ Room 1"
                                                       (buffer-string))
                                       t)
                                  (seq-find (lambda (call) (string-match-p "calendar events" call))
                                            (gog-tests--calls dir)))
                       (kill-buffer))))))
-            '(t "--json --no-input --account you@example.com calendar events --all --from 2026-11-23T00:00:00-05:00 --to 2026-11-30T00:00:00-05:00 --max 250 --all-pages"))))
+            '(t t "--json --no-input --account you@example.com calendar events --all --from 2026-11-23T00:00:00-05:00 --to 2026-11-30T00:00:00-05:00 --max 250 --all-pages"))))
 
 
 ;;; gog-dashboard.el

@@ -135,7 +135,7 @@ When nil, show the plain text part and fall back to HTML."
 (cl-defstruct (gog-mail-thread (:constructor gog-mail-thread-create)
                                (:copier nil))
   "A Gmail thread as listed by a search."
-  account id date time from subject labels count)
+  account id date time from subject labels count state)
 
 (defun gog-mail--thread-from-json (account json)
   "Return a `gog-mail-thread' of ACCOUNT from the search result JSON."
@@ -272,7 +272,7 @@ with non-ASCII characters are kept."
 (define-derived-mode gog-mail-search-mode tabulated-list-mode "Gog-Mail"
   "Major mode for the list of Gmail threads that a search found.
 Bold threads are unread, a star marks starred threads, and dimmed
-threads have left the search since it ran (archived or trashed).
+threads were archived or moved to the trash after the search ran.
 
 \\{gog-mail-search-mode-map}"
   (setq-local tabulated-list-format
@@ -330,14 +330,13 @@ is non-nil, the dates of this year and earlier also show the time."
   "Return non-nil if THREAD is starred."
   (member "STARRED" (gog-mail-thread-labels thread)))
 
-(defun gog-mail--thread-face (thread &optional query)
-  "Return the face of the line of THREAD in the search for QUERY."
-  (let ((labels (gog-mail-thread-labels thread)))
-    (cond
-     ((member "TRASH" labels) 'gog-mail-trashed)
-     ((and query (string-match-p "\\bin:inbox\\b" query) (not (member "INBOX" labels)))
-      'gog-mail-dimmed)
-     ((gog-mail--unread-p thread) 'gog-mail-unread))))
+(defun gog-mail--thread-face (thread &optional _query)
+  "Return the face of the line of THREAD.
+A thread that was archived or moved to the trash from Emacs is dimmed."
+  (pcase (gog-mail-thread-state thread)
+    ('trashed 'gog-mail-trashed)
+    ('archived 'gog-mail-dimmed)
+    (_ (and (gog-mail--unread-p thread) 'gog-mail-unread))))
 
 (defun gog-mail--subject-cell (thread face)
   "Return the labels and subject of THREAD with FACE."
@@ -523,9 +522,10 @@ QUERY uses the Gmail search syntax, such as \"in:inbox\" or
       gog-mail--thread
       (user-error "No thread here")))
 
-(defun gog-mail--update-thread (thread function)
+(defun gog-mail--update-thread (thread function &optional state)
   "Call FUNCTION with the labels of THREAD and store its value as the labels.
-Every search buffer that lists the same thread is redrawn."
+When STATE is non-nil, also set the state of THREAD to it.  Every
+search buffer that lists the same thread is redrawn."
   (let ((labels (funcall function (gog-mail-thread-labels thread))))
     (dolist (buffer (buffer-list))
       (with-current-buffer buffer
@@ -537,10 +537,12 @@ Every search buffer that lists the same thread is redrawn."
                          (equal (gog-mail-thread-id other)
                                 (gog-mail-thread-id thread)))
                 (setf (gog-mail-thread-labels other) labels)
+                (when state (setf (gog-mail-thread-state other) state))
                 (setq found t)))
             (when found
               (gog-mail--search-render))))))
     (setf (gog-mail-thread-labels thread) labels)
+    (when state (setf (gog-mail-thread-state thread) state))
     (run-hook-with-args 'gog-mail-thread-change-functions thread)))
 
 (defun gog-mail--modify-labels (thread add remove)
@@ -566,7 +568,7 @@ ADD and REMOVE are lists of label IDs or names.  Return a vow."
                         "gmail" "archive" "--thread" (gog-mail-thread-id thread))
                (lambda (_)
                  (gog-mail--update-thread
-                  thread (lambda (labels) (remove "INBOX" labels)))
+                  thread (lambda (labels) (remove "INBOX" labels)) 'archived)
                  (message "gog-mail: archived")))
      #'gog-report)))
 
@@ -642,7 +644,7 @@ ADD and REMOVE are lists of label IDs or names.  Return a vow."
                                    (alist-get 'messages (alist-get 'thread json))))))
         (lambda (_)
           (gog-mail--update-thread
-           thread (lambda (labels) (cons "TRASH" (remove "INBOX" labels))))
+           thread (lambda (labels) (cons "TRASH" (remove "INBOX" labels))) 'trashed)
           (message "gog-mail: moved to the trash")))
        #'gog-report))))
 
