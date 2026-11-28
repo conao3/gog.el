@@ -29,6 +29,7 @@
 (require 'cort)
 (require 'gog)
 (require 'gog-mail)
+(require 'gog-calendar)
 
 (defvar gog-tests--directory
   (file-name-directory (or load-file-name buffer-file-name))
@@ -301,5 +302,88 @@
                                                 (car (last (gog-tests--calls dir)))))))
             (list nil "\nSee you at noon.\n"
                   "--json --no-input --account you@example.com gmail drafts create --to friend@example.com --subject Re: Lunch --body-file FILE --reply-to-message-id m-2"))))
+
+
+;;; gog-calendar.el
+
+(defmacro gog-tests--in-toronto (&rest body)
+  "Run BODY with the local time zone set to America/Toronto."
+  (declare (indent 0))
+  `(let ((process-environment (cons "TZ=America/Toronto" process-environment))
+         (system-time-locale "C"))
+     (set-time-zone-rule "America/Toronto")
+     (unwind-protect (progn ,@body)
+       (set-time-zone-rule nil))))
+
+(defun gog-tests--events ()
+  "Return the events of test/fixtures/events.json, merged."
+  (car (gog-calendar--merge
+        (list (cons "you@example.com"
+                    (gog--parse-json
+                     (gog-tests--file (expand-file-name "fixtures" gog-tests--directory)
+                                      "events.json")))))))
+
+(cort-deftest gog-calendar/merge
+  '((:equal (gog-tests--in-toronto
+              (mapcar #'gog-calendar-event-id (gog-tests--events)))
+            '("e-3" "e-1" "e-2"))))
+
+(cort-deftest gog-calendar/events-on
+  '((:equal (gog-tests--in-toronto
+              (mapcar #'gog-calendar-event-id
+                      (gog-calendar-events-on (gog-tests--events)
+                                              (gog-calendar--parse-date "2026-11-27"))))
+            '("e-3" "e-1" "e-2"))
+    (:equal (gog-tests--in-toronto
+              (mapcar #'gog-calendar-event-id
+                      (gog-calendar-events-on (gog-tests--events)
+                                              (gog-calendar--parse-date "2026-11-28"))))
+            '("e-3"))
+    (:equal (gog-tests--in-toronto
+              (mapcar #'gog-calendar-event-id
+                      (gog-calendar-events-on (gog-tests--events)
+                                              (gog-calendar--parse-date "2026-11-29"))))
+            nil)))
+
+(cort-deftest gog-calendar/week-start
+  '((:equal (gog-tests--in-toronto
+              (let ((calendar-week-start-day 1))
+                (format-time-string "%F %a" (gog-calendar-week-start
+                                             (gog-calendar--parse-date "2026-11-27")))))
+            "2026-11-23 Mon")
+    (:equal (gog-tests--in-toronto
+              (let ((calendar-week-start-day 0))
+                (format-time-string "%F %a" (gog-calendar-week-start
+                                             (gog-calendar--parse-date "2026-11-27")))))
+            "2026-11-22 Sun")))
+
+(cort-deftest gog-calendar/time-arguments
+  '((:equal (gog-tests--in-toronto
+              (gog-calendar-time-arguments (gog-calendar--parse-date "2026-11-27")
+                                           (gog-calendar--parse-date "2026-11-28") t))
+            '("--all-day" "--from" "2026-11-27" "--to" "2026-11-29"))
+    (:equal (gog-tests--in-toronto
+              (gog-calendar-time-arguments (encode-time '(0 0 10 27 11 2026 nil -1 nil))
+                                           (encode-time '(0 30 11 27 11 2026 nil -1 nil)) nil))
+            '("--from" "2026-11-27T10:00:00-05:00" "--to" "2026-11-27T11:30:00-05:00"))))
+
+(cort-deftest gog-calendar/load
+  '((:equal (gog-tests--with-fake dir
+              (gog-tests--in-toronto
+                (let ((buffer (generate-new-buffer "*gog-tests-calendar*"))
+                      (gog-calendar--calendars nil))
+                  (with-current-buffer buffer
+                    (gog-calendar-mode)
+                    (setq gog-calendar--start (gog-calendar--parse-date "2026-11-23"))
+                    (setq gog-calendar--accounts '("you@example.com")))
+                  (vow-wait (gog-calendar--load buffer) 10)
+                  (with-current-buffer buffer
+                    (prog1 (list (and (string-match-p "Fri 2026-11-27\n  all-day      me       Personal         Trip\n  all-day      me       Holidays         Holiday\n  14:00-15:00  me       Personal         Design review  @ Room 1"
+                                                      (buffer-string))
+                                      t)
+                                 (seq-find (lambda (call) (string-match-p "calendar events" call))
+                                           (gog-tests--calls dir)))
+                      (kill-buffer))))))
+            '(t "--json --no-input --account you@example.com calendar events --all --from 2026-11-23T00:00:00-05:00 --to 2026-11-30T00:00:00-05:00 --max 250 --all-pages"))))
 
 ;;; gog-tests.el ends here

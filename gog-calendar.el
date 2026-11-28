@@ -1,0 +1,553 @@
+;;; gog-calendar.el --- Google Calendar through the gog CLI  -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026  Naoya Yamashita
+
+;; Author: Naoya Yamashita <conao3@gmail.com>
+;; URL: https://github.com/conao3/gog.el
+
+;; This program is free software: you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;;; Commentary:
+
+;; `gog-calendar' lists the events of every calendar of every account
+;; for a week, one heading per day.  Events can be created, changed,
+;; deleted and answered from the list.
+
+;;; Code:
+
+(require 'gog)
+(require 'calendar)
+(require 'org)
+
+(defcustom gog-calendar-days 7
+  "Number of days that the calendar buffer shows."
+  :type 'natnum
+  :group 'gog)
+
+(defcustom gog-calendar-default-account nil
+  "Account that new events go to, as a gog alias or address.
+When nil, ask for the account each time."
+  :type '(choice (const :tag "Ask" nil) string)
+  :group 'gog)
+
+(defcustom gog-calendar-max-events 250
+  "Number of events that one page of a calendar request reads."
+  :type 'natnum
+  :group 'gog)
+
+(defface gog-calendar-date
+  '((t :inherit bold))
+  "Face for the date headings of the calendar buffer."
+  :group 'gog)
+
+(defface gog-calendar-today
+  '((t :inherit (gog-calendar-date highlight)))
+  "Face for the heading of today in the calendar buffer."
+  :group 'gog)
+
+(defface gog-calendar-time
+  '((t :inherit font-lock-constant-face))
+  "Face for the time of an event."
+  :group 'gog)
+
+(defface gog-calendar-calendar
+  '((t :inherit font-lock-comment-face))
+  "Face for the calendar name of an event."
+  :group 'gog)
+
+(defface gog-calendar-account
+  '((t :inherit font-lock-type-face))
+  "Face for the account of an event."
+  :group 'gog)
+
+(defface gog-calendar-field
+  '((t :inherit font-lock-keyword-face))
+  "Face for the field names of the event details."
+  :group 'gog)
+
+(defvar gog-calendar--calendars nil
+  "Alist of (ACCOUNT . CALENDARS) where CALENDARS is a list of (ID . NAME).")
+
+
+;;; Events
+
+(cl-defstruct (gog-calendar-event (:constructor gog-calendar-event-create)
+                                  (:copier nil))
+  "A Google Calendar event."
+  account calendar id summary start end all-day location description
+  link status json)
+
+(defun gog-calendar--parse-date (string)
+  "Return the Lisp time of the start of the local day STRING (YYYY-MM-DD)."
+  (pcase-let ((`(,year ,month ,day) (mapcar #'string-to-number (split-string string "-"))))
+    (encode-time (list 0 0 0 day month year nil -1 nil))))
+
+(defun gog-calendar--event-from-json (account json)
+  "Return a `gog-calendar-event' of ACCOUNT from the event JSON."
+  (let* ((start (alist-get 'start json))
+         (end (alist-get 'end json))
+         (all-day (and (alist-get 'date start) t)))
+    (gog-calendar-event-create
+     :account account
+     :calendar (alist-get 'calendarId json)
+     :id (alist-get 'id json)
+     :summary (or (alist-get 'summary json) "")
+     :start (if all-day
+                (gog-calendar--parse-date (alist-get 'date start))
+              (gog-parse-time (alist-get 'dateTime start)))
+     :end (if all-day
+              (gog-calendar--parse-date (or (alist-get 'date end) (alist-get 'date start)))
+            (gog-parse-time (or (alist-get 'dateTime end) (alist-get 'dateTime start))))
+     :all-day all-day
+     :location (alist-get 'location json)
+     :description (alist-get 'description json)
+     :link (alist-get 'htmlLink json)
+     :status (alist-get 'status json)
+     :json json)))
+
+(defun gog-calendar--merge (results)
+  "Merge the event RESULTS of several accounts.
+RESULTS is the value of `gog-run-all'.  Return (EVENTS ERRORS), where
+EVENTS are sorted by start time and ERRORS is a list of (ACCOUNT .
+MESSAGE).  Cancelled events are left out."
+  (let (events errors)
+    (pcase-dolist (`(,account . ,result) results)
+      (if (gog-result-error-p result)
+          (push (cons account (gog-error-message result)) errors)
+        (dolist (json (alist-get 'events result))
+          (unless (equal (alist-get 'status json) "cancelled")
+            (push (gog-calendar--event-from-json account json) events)))))
+    (list (sort events
+                :key (lambda (event)
+                       (list (if (gog-calendar-event-all-day event) 0 1)
+                             (float-time (or (gog-calendar-event-start event) 0))
+                             (gog-calendar-event-summary event)))
+                :lessp #'value<)
+          (nreverse errors))))
+
+(defun gog-calendar--day-start (time)
+  "Return the start of the local day that contains TIME."
+  (let ((decoded (decode-time time)))
+    (encode-time (list 0 0 0
+                       (decoded-time-day decoded)
+                       (decoded-time-month decoded)
+                       (decoded-time-year decoded)
+                       nil -1 nil))))
+
+(defun gog-calendar--add-days (time days)
+  "Return the start of the local day DAYS days after the day of TIME."
+  (let ((decoded (decode-time (gog-calendar--day-start time))))
+    (encode-time (list 0 0 0
+                       (+ (decoded-time-day decoded) days)
+                       (decoded-time-month decoded)
+                       (decoded-time-year decoded)
+                       nil -1 nil))))
+
+(defun gog-calendar-events-on (events day)
+  "Return the EVENTS that take place on the local DAY.
+DAY is the start of the day.  An all-day event takes place on every
+day from its start date up to, but not including, its end date; a
+timed event takes place on the day it starts."
+  (let ((next (gog-calendar--add-days day 1)))
+    (seq-filter
+     (lambda (event)
+       (let ((start (gog-calendar-event-start event))
+             (end (gog-calendar-event-end event)))
+         (and start
+              (if (gog-calendar-event-all-day event)
+                  (and (time-less-p start next)
+                       (time-less-p day (if (time-less-p start end) end next)))
+                (and (not (time-less-p start day))
+                     (time-less-p start next))))))
+     events)))
+
+(defun gog-calendar-week-start (time)
+  "Return the start of the week that contains TIME.
+The week starts on `calendar-week-start-day'."
+  (let* ((day (gog-calendar--day-start time))
+         (weekday (decoded-time-weekday (decode-time day))))
+    (gog-calendar--add-days day (- (mod (- weekday calendar-week-start-day) 7)))))
+
+(defun gog-calendar-load-calendars (account)
+  "Return a vow that reads the calendars of ACCOUNT into `gog-calendar--calendars'."
+  (if (assoc account gog-calendar--calendars)
+      (vow-resolved (alist-get account gog-calendar--calendars nil nil #'equal))
+    (vow-then (gog-run account "calendar" "calendars")
+              (lambda (json)
+                (let ((calendars (mapcar (lambda (calendar)
+                                           (cons (alist-get 'id calendar)
+                                                 (alist-get 'summary calendar)))
+                                         (alist-get 'calendars json))))
+                  (setf (alist-get account gog-calendar--calendars nil nil #'equal) calendars)
+                  calendars))
+              (lambda (_) nil))))
+
+(defun gog-calendar--calendar-name (event)
+  "Return the name of the calendar of EVENT."
+  (let ((id (gog-calendar-event-calendar event)))
+    (or (cdr (assoc id (alist-get (gog-calendar-event-account event)
+                                  gog-calendar--calendars nil nil #'equal)))
+        id
+        "")))
+
+
+;;; Calendar buffer
+
+(defvar-local gog-calendar--start nil
+  "The start of the first day that the calendar buffer shows.")
+
+(defvar-local gog-calendar--accounts nil
+  "The accounts that the calendar buffer reads.")
+
+(defvar-local gog-calendar--events nil
+  "The `gog-calendar-event' values of the calendar buffer.")
+
+(defvar-keymap gog-calendar-mode-map
+  :doc "Keymap for `gog-calendar-mode'."
+  :parent special-mode-map
+  "n" #'gog-calendar-next-event
+  "p" #'gog-calendar-previous-event
+  "f" #'gog-calendar-forward
+  "b" #'gog-calendar-backward
+  "." #'gog-calendar-this-week
+  "RET" #'gog-calendar-show-event
+  "c" #'gog-calendar-create-event
+  "e" #'gog-calendar-edit-event
+  "d" #'gog-calendar-delete-event
+  "R" #'gog-calendar-respond
+  "o" #'gog-calendar-browse
+  "g" #'revert-buffer)
+
+(define-derived-mode gog-calendar-mode special-mode "Gog-Calendar"
+  "Major mode for the events of every account, one heading per day.
+
+\\{gog-calendar-mode-map}"
+  (setq-local revert-buffer-function #'gog-calendar--revert)
+  (setq-local truncate-lines t))
+
+(defun gog-calendar--format-time (event)
+  "Return the time column of EVENT."
+  (if (gog-calendar-event-all-day event)
+      "all-day    "
+    (format "%s-%s"
+            (format-time-string "%H:%M" (gog-calendar-event-start event))
+            (format-time-string "%H:%M" (gog-calendar-event-end event)))))
+
+(defun gog-calendar--summary (event)
+  "Return the title of EVENT, or \"(busy)\" when it has none."
+  (let ((summary (gog-calendar-event-summary event)))
+    (if (string-empty-p summary) "(busy)" summary)))
+
+(defun gog-calendar--insert-event (event)
+  "Insert the line of EVENT."
+  (let ((start (point)))
+    (insert "  "
+            (propertize (gog-calendar--format-time event) 'face 'gog-calendar-time)
+            "  "
+            (propertize (truncate-string-to-width
+                         (gog-account-label (gog-calendar-event-account event)) 8 nil ?\s "…")
+                        'face 'gog-calendar-account)
+            " "
+            (propertize (truncate-string-to-width
+                         (gog-calendar--calendar-name event) 16 nil ?\s "…")
+                        'face 'gog-calendar-calendar)
+            " "
+            (gog-calendar--summary event)
+            (if-let* ((location (gog-calendar-event-location event))
+                      ((not (string-empty-p location))))
+                (propertize (concat "  @ " location) 'face 'gog-calendar-calendar)
+              "")
+            "\n")
+    (put-text-property start (point) 'gog-calendar-event event)))
+
+(defun gog-calendar--render (&optional errors)
+  "Show the events of the calendar buffer; report ERRORS in the echo area."
+  (let ((inhibit-read-only t)
+        (line (line-number-at-pos))
+        (today (gog-calendar--day-start nil)))
+    (erase-buffer)
+    (insert (propertize (format "Week of %s  [%s]\n"
+                                (format-time-string "%Y-%m-%d" gog-calendar--start)
+                                (mapconcat #'gog-account-label gog-calendar--accounts ", "))
+                        'face 'header-line))
+    (dotimes (i gog-calendar-days)
+      (let* ((day (gog-calendar--add-days gog-calendar--start i))
+             (events (gog-calendar-events-on gog-calendar--events day)))
+        (insert "\n"
+                (propertize (format-time-string "%a %Y-%m-%d" day)
+                            'face (if (time-equal-p day today)
+                                      'gog-calendar-today
+                                    'gog-calendar-date))
+                "\n")
+        (dolist (event events)
+          (gog-calendar--insert-event event))))
+    (goto-char (point-min))
+    (forward-line (1- line))
+    (when errors
+      (message "gog-calendar: %s"
+               (mapconcat (lambda (err)
+                            (format "%s: %s" (gog-account-label (car err)) (cdr err)))
+                          errors "  ")))))
+
+(vow-defun gog-calendar--load (buffer)
+  "Read the events of the days of BUFFER and show them."
+  (let* ((start (buffer-local-value 'gog-calendar--start buffer))
+         (accounts (buffer-local-value 'gog-calendar--accounts buffer))
+         (end (gog-calendar--add-days start gog-calendar-days)))
+    (vow-await (vow-all (cons (gog-load-aliases)
+                              (mapcar #'gog-calendar-load-calendars accounts))))
+    (let ((results (vow-await
+                    (gog-run-all accounts "calendar" "events" "--all"
+                                 "--from" (format-time-string "%FT%T%:z" start)
+                                 "--to" (format-time-string "%FT%T%:z" end)
+                                 "--max" (number-to-string gog-calendar-max-events)
+                                 "--all-pages"))))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (pcase-let ((`(,events ,errors) (gog-calendar--merge results)))
+            (setq gog-calendar--events events)
+            (setq mode-line-process nil)
+            (gog-calendar--render errors)))))))
+
+(defun gog-calendar--revert (&rest _)
+  "Read the events of the calendar buffer again."
+  (setq mode-line-process ":loading")
+  (vow-catch (gog-calendar--load (current-buffer)) #'gog-report))
+
+;;;###autoload
+(defun gog-calendar ()
+  "List the events of this week of every calendar of every account."
+  (interactive)
+  (let ((buffer (get-buffer-create "*gog-calendar*")))
+    (with-current-buffer buffer
+      (unless (derived-mode-p 'gog-calendar-mode)
+        (gog-calendar-mode))
+      (unless gog-calendar--start
+        (setq gog-calendar--start (gog-calendar-week-start nil))))
+    (pop-to-buffer-same-window buffer)
+    (vow-catch
+     (vow-then (gog-account-list)
+               (lambda (accounts)
+                 (with-current-buffer buffer
+                   (setq gog-calendar--accounts accounts)
+                   (setq mode-line-process ":loading"))
+                 (gog-calendar--load buffer)))
+     #'gog-report)))
+
+(defun gog-calendar--move (days)
+  "Show the days DAYS days later and read their events."
+  (setq gog-calendar--start (gog-calendar--add-days gog-calendar--start days))
+  (setq gog-calendar--events nil)
+  (gog-calendar--render)
+  (gog-calendar--revert))
+
+(defun gog-calendar-forward ()
+  "Show the next week."
+  (interactive nil gog-calendar-mode)
+  (gog-calendar--move gog-calendar-days))
+
+(defun gog-calendar-backward ()
+  "Show the previous week."
+  (interactive nil gog-calendar-mode)
+  (gog-calendar--move (- gog-calendar-days)))
+
+(defun gog-calendar-this-week ()
+  "Show this week."
+  (interactive nil gog-calendar-mode)
+  (setq gog-calendar--start (gog-calendar-week-start nil))
+  (gog-calendar--move 0))
+
+(defun gog-calendar--event-at-point ()
+  "Return the event at point, or signal an error."
+  (or (get-text-property (point) 'gog-calendar-event)
+      (user-error "No event here")))
+
+(defun gog-calendar-next-event ()
+  "Move to the next event."
+  (interactive nil gog-calendar-mode)
+  (let ((pos (next-single-property-change (line-end-position) 'gog-calendar-event)))
+    (while (and pos (not (get-text-property pos 'gog-calendar-event)))
+      (setq pos (next-single-property-change pos 'gog-calendar-event)))
+    (if pos (goto-char pos) (message "gog-calendar: last event"))))
+
+(defun gog-calendar-previous-event ()
+  "Move to the previous event."
+  (interactive nil gog-calendar-mode)
+  (let ((pos (line-beginning-position)))
+    (while (and pos (> pos (point-min))
+                (progn (setq pos (previous-single-property-change pos 'gog-calendar-event))
+                       (and pos (not (get-text-property pos 'gog-calendar-event))))))
+    (if (and pos (get-text-property pos 'gog-calendar-event))
+        (goto-char pos)
+      (message "gog-calendar: first event"))))
+
+(defun gog-calendar-show-event ()
+  "Show the details of the event at point."
+  (interactive nil gog-calendar-mode)
+  (let* ((event (gog-calendar--event-at-point))
+         (json (gog-calendar-event-json event)))
+    (with-help-window "*gog-event*"
+      (with-current-buffer standard-output
+        (insert (propertize (gog-calendar-event-summary event) 'face 'bold) "\n\n")
+        (pcase-dolist (`(,name . ,value)
+                       `(("When" . ,(if (gog-calendar-event-all-day event)
+                                        (format "%s (all day)"
+                                                (format-time-string "%Y-%m-%d"
+                                                                    (gog-calendar-event-start event)))
+                                      (format "%s - %s"
+                                              (format-time-string "%Y-%m-%d %a %H:%M"
+                                                                  (gog-calendar-event-start event))
+                                              (format-time-string "%H:%M"
+                                                                  (gog-calendar-event-end event)))))
+                         ("Account" . ,(gog-calendar-event-account event))
+                         ("Calendar" . ,(gog-calendar--calendar-name event))
+                         ("Where" . ,(gog-calendar-event-location event))
+                         ("Organizer" . ,(alist-get 'email (alist-get 'organizer json)))
+                         ("Attendees" . ,(mapconcat
+                                          (lambda (attendee)
+                                            (format "%s (%s)" (alist-get 'email attendee)
+                                                    (alist-get 'responseStatus attendee)))
+                                          (alist-get 'attendees json) ", "))
+                         ("Link" . ,(gog-calendar-event-link event))))
+          (when (and value (not (string-empty-p value)))
+            (insert (propertize (format "%-10s" name) 'face 'gog-calendar-field)
+                    value "\n")))
+        (when-let* ((description (gog-calendar-event-description event))
+                    ((not (string-empty-p description))))
+          (insert "\n" description "\n"))))))
+
+(defun gog-calendar-browse ()
+  "Open the event at point in Google Calendar in a web browser."
+  (interactive nil gog-calendar-mode)
+  (browse-url (or (gog-calendar-event-link (gog-calendar--event-at-point))
+                  (user-error "The event has no link"))))
+
+
+;;; Changing events
+
+(defun gog-calendar--read-time (prompt &optional default)
+  "Read a date and an optional time with PROMPT and `org-read-date'.
+DEFAULT is a Lisp time.  Return (TIME . ALL-DAY), where ALL-DAY is
+non-nil when no time of day was given."
+  (let* ((org-time-was-given nil)
+         (string (org-read-date t nil nil prompt default)))
+    (cons (org-read-date nil t string) (not org-time-was-given))))
+
+(defun gog-calendar-time-arguments (start end all-day)
+  "Return the gog arguments for an event from START to END.
+START and END are Lisp times.  When ALL-DAY is non-nil, the event
+lasts the days from the day of START through the day of END."
+  (if all-day
+      (list "--all-day"
+            "--from" (format-time-string "%F" start)
+            "--to" (format-time-string "%F" (gog-calendar--add-days end 1)))
+    (list "--from" (format-time-string "%FT%T%:z" start)
+          "--to" (format-time-string "%FT%T%:z" end))))
+
+(defun gog-calendar--read-account ()
+  "Return the account for a new event."
+  (or gog-calendar-default-account
+      (let* ((accounts (or gog-calendar--accounts (vow-wait (gog-account-list) 30)))
+             (labels (mapcar (lambda (account) (cons (gog-account-label account) account))
+                             accounts)))
+        (if (cdr labels)
+            (cdr (assoc (completing-read "Account: " labels nil t) labels))
+          (cdar labels)))))
+
+(defun gog-calendar--after-change (message)
+  "Return a function that reports MESSAGE and reads the events again."
+  (let ((buffer (current-buffer)))
+    (lambda (_)
+      (message "gog-calendar: %s" message)
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (gog-calendar--revert))))))
+
+(defun gog-calendar-create-event (account summary start end all-day location)
+  "Create an event SUMMARY of ACCOUNT from START to END.
+When ALL-DAY is non-nil, the event lasts whole days.  LOCATION may be
+empty.  The event goes to the primary calendar of ACCOUNT."
+  (interactive
+   (let* ((account (gog-calendar--read-account))
+          (summary (read-string "Title: "))
+          (start (gog-calendar--read-time "Start: "))
+          (end (gog-calendar--read-time
+                "End: " (if (cdr start)
+                            (car start)
+                          (time-add (car start) 3600))))
+          (location (read-string "Location: ")))
+     (list account summary (car start) (car end) (cdr start) location))
+   gog-calendar-mode)
+  (vow-catch
+   (vow-then (apply #'gog-run account "calendar" "create" "primary"
+                    "--summary" summary
+                    (append (gog-calendar-time-arguments start end all-day)
+                            (and (not (string-empty-p location))
+                                 (list "--location" location))))
+             (gog-calendar--after-change (format "created \"%s\"" summary)))
+   #'gog-report))
+
+(defun gog-calendar-edit-event ()
+  "Change the title, time or location of the event at point."
+  (interactive nil gog-calendar-mode)
+  (let* ((event (gog-calendar--event-at-point))
+         (summary (read-string "Title: " (gog-calendar-event-summary event)))
+         (start (gog-calendar--read-time "Start: " (gog-calendar-event-start event)))
+         (end (gog-calendar--read-time
+               "End: " (if (gog-calendar-event-all-day event)
+                           (gog-calendar--add-days (gog-calendar-event-end event) -1)
+                         (gog-calendar-event-end event))))
+         (location (read-string "Location: " (gog-calendar-event-location event))))
+    (vow-catch
+     (vow-then (apply #'gog-run (gog-calendar-event-account event)
+                      "calendar" "update"
+                      (gog-calendar-event-calendar event) (gog-calendar-event-id event)
+                      "--summary" summary
+                      "--location" location
+                      (gog-calendar-time-arguments (car start) (car end) (cdr start)))
+               (gog-calendar--after-change (format "changed \"%s\"" summary)))
+     #'gog-report)))
+
+(defun gog-calendar-delete-event ()
+  "Delete the event at point."
+  (interactive nil gog-calendar-mode)
+  (let ((event (gog-calendar--event-at-point)))
+    (when (y-or-n-p (format "Delete \"%s\"? " (gog-calendar-event-summary event)))
+      (vow-catch
+       (vow-then (gog-run (gog-calendar-event-account event)
+                          "calendar" "delete"
+                          (gog-calendar-event-calendar event) (gog-calendar-event-id event)
+                          "--force")
+                 (gog-calendar--after-change
+                  (format "deleted \"%s\"" (gog-calendar-event-summary event))))
+       #'gog-report))))
+
+(defun gog-calendar-respond (status)
+  "Answer the invitation of the event at point with STATUS.
+STATUS is \"accepted\", \"declined\" or \"tentative\"."
+  (interactive (list (completing-read "Response: " '("accepted" "declined" "tentative") nil t))
+               gog-calendar-mode)
+  (let ((event (gog-calendar--event-at-point)))
+    (vow-catch
+     (vow-then (gog-run (gog-calendar-event-account event)
+                        "calendar" "respond"
+                        (gog-calendar-event-calendar event) (gog-calendar-event-id event)
+                        "--status" status)
+               (gog-calendar--after-change
+                (format "%s \"%s\"" status (gog-calendar-event-summary event))))
+     #'gog-report)))
+
+(provide 'gog-calendar)
+
+;;; gog-calendar.el ends here

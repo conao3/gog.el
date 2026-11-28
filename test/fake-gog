@@ -46,6 +46,8 @@ case "$1 $2 $3" in
     echo '{"draftId":"r-1","message":{"id":"m-draft","threadId":"t-1"}}'
     ;;
   "calendar events "*) cat "$here/fixtures/events.json" ;;
+  "calendar calendars "*) echo '{"calendars":[{"id":"you@example.com","summary":"Personal"},{"id":"holidays@example.com","summary":"Holidays"}]}' ;;
+  "calendar create "* | "calendar update "* | "calendar delete "* | "calendar respond "*) echo '{"ok":true}' ;;
   *)
     echo "fake-gog: unexpected arguments: $*" >&2
     exit 1
