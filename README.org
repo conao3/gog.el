@@ -1,10 +1,14 @@
-#+title: gog.el
 #+author: conao3
 
-[[https://elispore.conao3.com/?q=repo:conao3/gog.el][https://img.shields.io/badge/elispore-gog.el-c96442.svg?style=flat-square]]
-[[https://github.com/conao3/gog.el/blob/master/LICENSE][https://img.shields.io/github/license/conao3/gog.el.svg?style=flat-square]]
-[[https://github.com/conao3/gog.el/releases][https://img.shields.io/github/tag/conao3/gog.el.svg?style=flat-square]]
-[[https://github.com/conao3/gog.el/actions/workflows/ci.yml][https://github.com/conao3/gog.el/actions/workflows/ci.yml/badge.svg]]
+#+html: <p align="center"><img src="docs/assets/banner.png" alt="gog.el: Gmail and Google Calendar in Emacs through the gog CLI" width="880"></p>
+
+#+html: <p align="center"><strong>Gmail and Google Calendar in Emacs through the gog CLI</strong></p>
+
+#+html: <p align="center"><a href="https://github.com/conao3/gog.el/actions/workflows/ci.yml"><img src="https://github.com/conao3/gog.el/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/gog.el" alt="License: GPL-3.0"></a> <a href="gog.el"><img src="https://img.shields.io/badge/Emacs-31.1%2B-7F5AB6" alt="Emacs 31.1+"></a> <a href="https://elispore.conao3.com/?q=repo:conao3/gog.el"><img src="https://img.shields.io/badge/elispore-gog.el-c96442" alt="elispore"></a> <a href="https://github.com/conao3/gog.el/stargazers"><img src="https://img.shields.io/github/stars/conao3/gog.el?style=flat" alt="GitHub stars"></a></p>
+
+#+html: <p align="center"><a href="#install">Install</a> | <a href="#usage">Usage</a> | <a href="#dashboard">Dashboard</a> | <a href="#customize">Customize</a> | <a href="#contribution">Contribution</a> | <a href="#license">License</a></p>
+
+#+html: <h1>gog.el</h1>
 
 * Description
 Read, organize and draft Gmail messages and Google Calendar events of several Google accounts from Emacs, through the [[https://github.com/openclaw/gogcli][gog]] CLI.
