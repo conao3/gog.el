@@ -619,12 +619,16 @@ Attachments are left out."
                                 headers)))
     (rfc2047-decode-string (alist-get 'value header))))
 
+(defun gog-mail--fold-symbol (index)
+  "Return the invisibility symbol of the body of the message at INDEX."
+  (intern (format "gog-mail-message-%d" index)))
+
 (defun gog-mail--insert-message (index id headers labels handle collapsed)
   "Insert the message ID at INDEX with HEADERS, LABELS and HANDLE.
 When COLLAPSED is non-nil, hide the body.  Return the start of the
 message."
   (let ((start (point))
-        (spec (cons 'gog-mail-message index)))
+        (spec (gog-mail--fold-symbol index)))
     (insert (propertize (or (gog-mail--short-from
                              (or (gog-mail--header headers "From") ""))
                             "")
@@ -774,8 +778,8 @@ message."
   "Show or hide the body of the message at point."
   (interactive nil gog-mail-show-mode)
   (when-let* ((index (gog-mail--message-index-at (point))))
-    (let ((spec (cons 'gog-mail-message index)))
-      (if (member spec buffer-invisibility-spec)
+    (let ((spec (gog-mail--fold-symbol index)))
+      (if (memq spec buffer-invisibility-spec)
           (remove-from-invisibility-spec spec)
         (add-to-invisibility-spec spec))
       (goto-char (nth index (gog-mail--message-starts))))))

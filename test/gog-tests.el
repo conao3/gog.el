@@ -236,6 +236,15 @@
                 (with-current-buffer buffer
                   (prog1 (list (length gog-mail--messages)
                                buffer-invisibility-spec
+                               (progn (goto-char (point-min))
+                                      (search-forward "Shall we meet")
+                                      (invisible-p (point)))
+                               (progn (goto-char (nth 3 (nth 1 gog-mail--messages)))
+                                      (forward-line 1)
+                                      (and (invisible-p (point)) t))
+                               (progn (goto-char (nth 3 (nth 0 gog-mail--messages)))
+                                      (forward-line 1)
+                                      (and (invisible-p (point)) t))
                                (and (string-match-p "Shall we meet at noon\\?"
                                                     (buffer-string))
                                     t)
@@ -243,7 +252,7 @@
                                                     (buffer-string))
                                     t))
                     (kill-buffer)))))
-            '(2 ((gog-mail-message . 0)) t t))))
+            '(2 (gog-mail-message-0) t nil t t t))))
 
 
 ;;; gog-mail.el: drafts
