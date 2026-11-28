@@ -131,12 +131,15 @@
         (line (line-number-at-pos)))
     (erase-buffer)
     (setq header-line-format
-          (string-replace "%" "%%"
-                          (format " %s   %s"
-                                  (mapconcat #'gog-account-label gog-dashboard--accounts ", ")
-                                  (if gog-dashboard--loading
-                                      "loading..."
-                                    (format-time-string "updated %H:%M")))))
+          (concat (string-replace
+                   "%" "%%"
+                   (format " %s   %s"
+                           (mapconcat #'gog-account-label gog-dashboard--accounts ", ")
+                           (if gog-dashboard--loading
+                               "loading..."
+                             (format-time-string "updated %H:%M"))))
+                  "   "
+                  (gog-help-hint 'gog-dashboard-mode-map)))
     (gog-dashboard--heading (format "Mail: %s" gog-dashboard-mail-query)
                             (and (not gog-dashboard--loading)
                                  (seq-count (lambda (thread)

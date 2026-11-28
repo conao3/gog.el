@@ -314,6 +314,23 @@
               "--subject" "Re: Lunch" "--body-file" "/tmp/body"
               "--reply-to-message-id" "m-2"))))
 
+(cort-deftest gog-mail/save-draft-keeps-point
+  '((:equal (gog-tests--with-fake dir
+              (let ((buffer (gog-mail--draft-buffer "you@example.com" "friend@example.com" ""
+                                                    "Re: Lunch" "See you at noon.\n"
+                                                    (list :reply-to "m-2"))))
+                (with-current-buffer buffer
+                  (goto-char (point-max))
+                  (let ((before (point)))
+                    (gog-mail-save-draft-and-continue)
+                    (vow-wait (vow-delay 0.5) 10)
+                    (prog1 (list (= (point) before)
+                                 (plist-get gog-mail--draft :draft-id)
+                                 (buffer-modified-p))
+                      (set-buffer-modified-p nil)
+                      (kill-buffer))))))
+            '(t "r-1" nil))))
+
 (cort-deftest gog-mail/save-draft
   '((:equal (gog-tests--with-fake dir
               (let ((buffer (gog-mail--draft-buffer "you@example.com" "friend@example.com" ""

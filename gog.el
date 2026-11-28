@@ -209,6 +209,13 @@ CLASS) when the run for that account failed."
   (eq (car-safe result) 'gog-error))
 
 
+(defun gog-help-hint (map)
+  "Return a short hint for the help key of the keymap MAP."
+  (propertize (substitute-command-keys
+               (format "\\<%s>\\[describe-mode] help" map))
+              'face 'shadow))
+
+
 ;;; Time
 
 (defun gog-parse-time (string)

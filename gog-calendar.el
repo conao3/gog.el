@@ -350,12 +350,14 @@ the events."
 (defun gog-calendar--header-line ()
   "Return the header line of the calendar buffer."
   (let ((end (gog-calendar--add-days gog-calendar--start (1- gog-calendar-days))))
-    (string-replace
-     "%" "%%"
-     (format " %s - %s   %s"
-             (format-time-string "%Y-%m-%d %a" gog-calendar--start)
-             (format-time-string "%m-%d %a" end)
-             (mapconcat #'gog-account-label gog-calendar--accounts ", ")))))
+    (concat (string-replace
+             "%" "%%"
+             (format " %s - %s   %s"
+                     (format-time-string "%Y-%m-%d %a" gog-calendar--start)
+                     (format-time-string "%m-%d %a" end)
+                     (mapconcat #'gog-account-label gog-calendar--accounts ", ")))
+            "   "
+            (gog-help-hint 'gog-calendar-mode-map))))
 
 (defun gog-calendar--render ()
   "Show the events of the calendar buffer."

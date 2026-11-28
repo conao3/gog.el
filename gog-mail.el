@@ -384,6 +384,7 @@ is non-nil, the dates of this year and earlier also show the time."
        "More threads are available: \\<gog-mail-search-mode-map>\\[gog-mail-search-next-page] reads the next page."))
      (t "End of search results."))
     'face 'gog-mail-footer)
+   "  " (gog-help-hint 'gog-mail-search-mode-map)
    "\n"
    (mapconcat (lambda (err)
                 (propertize (format "%s: %s\n" (gog-account-label (car err)) (cdr err))
@@ -1020,7 +1021,9 @@ the start of the message."
                             'face 'gog-mail-account)
                 (propertize (format "  %d message%s" (length gog-mail--messages)
                                     (if (= (length gog-mail--messages) 1) "" "s"))
-                            'face 'shadow)))
+                            'face 'shadow)
+                "   "
+                (gog-help-hint 'gog-mail-show-mode-map)))
     (setq gog-mail--messages
           (mapcar
            (lambda (message)
@@ -1430,7 +1433,7 @@ DRAFT is the plist stored in `gog-mail--draft'.  Return the buffer."
              "  not saved")
            "   "
            (substitute-command-keys
-            "\\<gog-mail-draft-mode-map>\\[gog-mail-save-draft] save and close  \\[gog-mail-save-draft-and-continue] save  \\[gog-mail-discard-draft] discard"))))
+            "\\`C-c C-c' save and close  \\`C-x C-s' save  \\`C-c C-k' discard"))))
 
 (defun gog-mail--message-at-point ()
   "Return (ID HEADERS HANDLE) of the message at point in a thread buffer."
@@ -1559,9 +1562,10 @@ are header values; empty ones are left out."
 When CLOSE is non-nil, kill the buffer after saving."
   (let* ((draft (or gog-mail--draft (user-error "Not a gog draft buffer")))
          (field (lambda (name)
-                  (string-trim (or (save-restriction
-                                     (message-narrow-to-headers)
-                                     (message-fetch-field name))
+                  (string-trim (or (save-excursion
+                                     (save-restriction
+                                       (message-narrow-to-headers)
+                                       (message-fetch-field name)))
                                    ""))))
          (to (funcall field "To"))
          (cc (funcall field "Cc"))
