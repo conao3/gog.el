@@ -476,10 +476,12 @@ When APPEND is non-nil, read the next page and add its threads."
 
 (defun gog-mail--read-query ()
   "Read a Gmail query, offering `gog-mail-saved-searches'."
-  (let* ((choice (completing-read "Gmail search: "
-                                  (mapcar #'car gog-mail-saved-searches)
-                                  nil nil nil 'gog-mail--search-history)))
-    (or (cdr (assoc choice gog-mail-saved-searches)) choice)))
+  (let ((minibuffer-local-completion-map (copy-keymap minibuffer-local-completion-map)))
+    (keymap-set minibuffer-local-completion-map "SPC" #'self-insert-command)
+    (let ((choice (completing-read "Gmail search: "
+                                   (mapcar #'car gog-mail-saved-searches)
+                                   nil nil nil 'gog-mail--search-history)))
+      (or (cdr (assoc choice gog-mail-saved-searches)) choice))))
 
 ;;;###autoload
 (defun gog-mail (query)

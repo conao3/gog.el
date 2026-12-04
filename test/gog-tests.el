@@ -588,4 +588,13 @@
                     (string-match-p "No threads match" (gog-mail--footer))))
             '(t nil))))
 
+(cort-deftest gog-mail/search-query-spaces
+  '((:equal (cl-letf (((symbol-function 'completing-read)
+                       (lambda (&rest _)
+                         (when (eq (lookup-key minibuffer-local-completion-map (kbd "SPC"))
+                                   #'self-insert-command)
+                           "-in:inbox \"100%\""))))
+              (gog-mail--read-query))
+            "-in:inbox \"100%\"")))
+
 ;;; gog-tests.el ends here
