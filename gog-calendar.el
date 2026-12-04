@@ -31,6 +31,8 @@
 (require 'org)
 (require 'hl-line)
 
+(defvar org-time-was-given)
+
 (defcustom gog-calendar-days 7
   "Number of days that the calendar buffer shows."
   :type 'natnum
@@ -384,43 +386,54 @@ the events."
 
 (vow-defun gog-calendar--load (buffer)
   "Read the events of the days of BUFFER and show them."
-  (let* ((start (buffer-local-value 'gog-calendar--start buffer))
+  (let* ((load (buffer-local-value 'gog--load buffer))
+         (start (buffer-local-value 'gog-calendar--start buffer))
          (accounts (buffer-local-value 'gog-calendar--accounts buffer))
          (end (gog-calendar--add-days start gog-calendar-days)))
-    (vow-await (vow-all (cons (gog-load-aliases)
-                              (mapcar #'gog-calendar-load-calendars accounts))))
-    (let ((results (vow-await
-                    (gog-run-all accounts "calendar" "events" "--all"
-                                 "--from" (format-time-string "%FT%T%:z" start)
-                                 "--to" (format-time-string "%FT%T%:z" end)
-                                 "--max" (number-to-string gog-calendar-max-events)
-                                 "--all-pages"))))
-      (when (buffer-live-p buffer)
-        (with-current-buffer buffer
-          (pcase-let ((`(,events ,errors) (gog-calendar--merge results)))
-            (setq gog-calendar--events events)
-            (setq gog-calendar--errors errors)
-            (setq gog-calendar--loading nil)
-            (setq mode-line-process (format ":%d" (length events)))
-            (gog-calendar--render)
-            (when gog-calendar--target
-              (gog-calendar--goto-day gog-calendar--target)
-              (setq gog-calendar--target nil))))))))
+    (vow-await (let ((gog--process-load load))
+                 (vow-all (cons (gog-load-aliases)
+                                (mapcar #'gog-calendar-load-calendars accounts)))))
+    (when (gog--current-load-p buffer load)
+      (let ((results (vow-await
+                      (let ((gog--process-load load))
+                        (gog-run-all accounts "calendar" "events" "--all"
+                                     "--from" (format-time-string "%FT%T%:z" start)
+                                     "--to" (format-time-string "%FT%T%:z" end)
+                                     "--max" (number-to-string gog-calendar-max-events)
+                                     "--all-pages")))))
+        (when (gog--current-load-p buffer load)
+          (with-current-buffer buffer
+            (pcase-let ((`(,events ,errors) (gog-calendar--merge results)))
+              (setq gog-calendar--events events)
+              (setq gog-calendar--errors errors)
+              (setq gog-calendar--loading nil)
+              (setq mode-line-process (format ":%d" (length events)))
+              (gog-calendar--render)
+              (when gog-calendar--target
+                (gog-calendar--goto-day gog-calendar--target)
+                (setq gog-calendar--target nil)))))))))
 
 (defun gog-calendar--revert (&rest _)
   "Read the events of the calendar buffer again."
-  (setq gog-calendar--loading t)
-  (setq mode-line-process ":loading")
-  (gog-calendar--render)
-  (vow-catch (gog-calendar--load (current-buffer))
-             (let ((buffer (current-buffer)))
-               (lambda (reason)
-                 (when (buffer-live-p buffer)
-                   (with-current-buffer buffer
-                     (setq gog-calendar--loading nil)
-                     (setq mode-line-process ":error")
-                     (gog-calendar--render)))
-                 (gog-report reason)))))
+  (if (not (local-variable-p 'gog-calendar--accounts))
+      (gog--load-accounts
+       (current-buffer)
+       (lambda (accounts)
+         (setq gog-calendar--accounts accounts)
+         (gog-calendar--revert)))
+    (setq gog-calendar--loading t)
+    (setq mode-line-process ":loading")
+    (gog-calendar--render)
+    (let ((buffer (current-buffer))
+          (load (gog--begin-load)))
+      (vow-catch (gog-calendar--load buffer)
+                 (lambda (reason)
+                   (when (gog--current-load-p buffer load)
+                     (with-current-buffer buffer
+                       (setq gog-calendar--loading nil)
+                       (setq mode-line-process ":error")
+                       (gog-calendar--render))
+                     (gog-report reason)))))))
 
 ;;;###autoload
 (defun gog-calendar (&optional date)
@@ -434,14 +447,10 @@ The week contains DATE, a Lisp time, or today."
       (when (or date (not gog-calendar--start))
         (setq gog-calendar--start (gog-calendar-week-start date))))
     (pop-to-buffer-same-window buffer)
-    (vow-catch
-     (vow-then (gog-account-list)
-               (lambda (accounts)
-                 (with-current-buffer buffer
-                   (setq gog-calendar--accounts accounts)
-                   (setq gog-calendar--target (or date (current-time)))
-                   (gog-calendar--revert))))
-     #'gog-report)
+    (with-current-buffer buffer
+      (kill-local-variable 'gog-calendar--accounts)
+      (setq gog-calendar--target (or date (current-time)))
+      (gog-calendar--revert))
     buffer))
 
 (defun gog-calendar--goto-day (time)
@@ -543,7 +552,7 @@ The week contains DATE, a Lisp time, or today."
          (json (gog-calendar-event-json event)))
     (with-help-window "*gog-event*"
       (with-current-buffer standard-output
-        (insert (propertize (gog-calendar-event-summary event) 'face 'bold) "\n\n")
+        (insert (propertize (gog-calendar--summary event) 'face 'bold) "\n\n")
         (pcase-dolist (`(,name . ,value)
                        `(("When" . ,(if (gog-calendar-event-all-day event)
                                         (format "%s (all day)"
@@ -580,13 +589,14 @@ The week contains DATE, a Lisp time, or today."
 
 ;;; Changing events
 
-(defun gog-calendar--read-time (prompt &optional default)
+(defun gog-calendar--read-time (prompt &optional default date-only)
   "Read a date and an optional time with PROMPT and `org-read-date'.
-DEFAULT is a Lisp time.  Return (TIME . ALL-DAY), where ALL-DAY is
-non-nil when no time of day was given."
+DEFAULT is a Lisp time.  When DATE-ONLY is non-nil, suggest only the
+date.  Return (TIME . ALL-DAY), with ALL-DAY non-nil when no time of
+day was given."
   (let* ((org-time-was-given nil)
-         (string (org-read-date t nil nil prompt default)))
-    (cons (org-read-date nil t string) (not org-time-was-given))))
+         (time (org-read-date (not date-only) t nil prompt default)))
+    (cons time (not org-time-was-given))))
 
 (defun gog-calendar-time-arguments (start end all-day)
   "Return the gog arguments for an event from START to END.
@@ -629,7 +639,8 @@ empty.  The event goes to the primary calendar of ACCOUNT."
           (end (gog-calendar--read-time
                 "End: " (if (cdr start)
                             (car start)
-                          (time-add (car start) 3600))))
+                          (time-add (car start) 3600))
+                (cdr start)))
           (location (read-string "Location: ")))
      (list account summary (car start) (car end) (cdr start) location))
    gog-calendar-mode)
@@ -647,11 +658,13 @@ empty.  The event goes to the primary calendar of ACCOUNT."
   (interactive nil gog-calendar-mode)
   (let* ((event (gog-calendar--event-at-point))
          (summary (read-string "Title: " (gog-calendar-event-summary event)))
-         (start (gog-calendar--read-time "Start: " (gog-calendar-event-start event)))
+         (start (gog-calendar--read-time "Start: " (gog-calendar-event-start event)
+                                         (gog-calendar-event-all-day event)))
          (end (gog-calendar--read-time
                "End: " (if (gog-calendar-event-all-day event)
                            (gog-calendar--add-days (gog-calendar-event-end event) -1)
-                         (gog-calendar-event-end event))))
+                         (gog-calendar-event-end event))
+               (cdr start)))
          (location (read-string "Location: " (gog-calendar-event-location event))))
     (vow-catch
      (vow-then (apply #'gog-run (gog-calendar-event-account event)

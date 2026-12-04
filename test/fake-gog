@@ -37,6 +37,7 @@ case "$1 $2 $3" in
         exit 4
         ;;
       empty@example.com) exit 3 ;;
+      slow@example.com) exec sleep 2 ;;
     esac
     ;;
   "gmail thread get") cat "$here/fixtures/thread.json" ;;

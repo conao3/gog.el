@@ -177,51 +177,62 @@
 
 (vow-defun gog-dashboard--load (buffer)
   "Read the threads and events of BUFFER and show them."
-  (let* ((accounts (buffer-local-value 'gog-dashboard--accounts buffer))
+  (let* ((load (buffer-local-value 'gog--load buffer))
+         (accounts (buffer-local-value 'gog-dashboard--accounts buffer))
          (today (gog-calendar--day-start nil))
          (end (gog-calendar--add-days today gog-dashboard-days)))
-    (vow-await (vow-all (append (list (gog-load-aliases))
-                                (mapcar #'gog-mail-load-labels accounts)
-                                (mapcar #'gog-calendar-load-calendars accounts))))
-    (pcase-let* ((`(,mail ,calendar)
-                  (vow-await
-                   (vow-all
-                    (list (gog-run-all accounts "gmail" "search"
-                                       "--max" (number-to-string gog-dashboard-mail-max)
-                                       "--" gog-dashboard-mail-query)
-                          (gog-run-all accounts "calendar" "events" "--all"
-                                       "--from" (format-time-string "%FT%T%:z" today)
-                                       "--to" (format-time-string "%FT%T%:z" end)
-                                       "--max" (number-to-string gog-calendar-max-events)
-                                       "--all-pages")))))
-                 (`(,threads ,mail-errors ,_) (gog-mail--merge mail))
-                 (`(,events ,calendar-errors) (gog-calendar--merge calendar)))
-      (when (buffer-live-p buffer)
-        (with-current-buffer buffer
-          (setq gog-dashboard--threads threads)
-          (setq gog-dashboard--events events)
-          (setq gog-dashboard--errors (append mail-errors calendar-errors))
-          (setq gog-dashboard--loading nil)
-          (setq mode-line-process nil)
-          (gog-dashboard--render)
-          (unless (gog-dashboard--item-p (point))
-            (goto-char (point-min))
-            (gog-dashboard-next-item)))))))
+    (vow-await (let ((gog--process-load load))
+                 (vow-all (append (list (gog-load-aliases))
+                                  (mapcar #'gog-mail-load-labels accounts)
+                                  (mapcar #'gog-calendar-load-calendars accounts)))))
+    (when (gog--current-load-p buffer load)
+      (pcase-let* ((`(,mail ,calendar)
+                    (vow-await
+                     (let ((gog--process-load load))
+                       (vow-all
+                        (list (gog-run-all accounts "gmail" "search"
+                                           "--max" (number-to-string gog-dashboard-mail-max)
+                                           "--" gog-dashboard-mail-query)
+                              (gog-run-all accounts "calendar" "events" "--all"
+                                           "--from" (format-time-string "%FT%T%:z" today)
+                                           "--to" (format-time-string "%FT%T%:z" end)
+                                           "--max" (number-to-string gog-calendar-max-events)
+                                           "--all-pages"))))))
+                   (`(,threads ,mail-errors ,_) (gog-mail--merge mail))
+                   (`(,events ,calendar-errors) (gog-calendar--merge calendar)))
+        (when (gog--current-load-p buffer load)
+          (with-current-buffer buffer
+            (setq gog-dashboard--threads threads)
+            (setq gog-dashboard--events events)
+            (setq gog-dashboard--errors (append mail-errors calendar-errors))
+            (setq gog-dashboard--loading nil)
+            (setq mode-line-process nil)
+            (gog-dashboard--render)
+            (unless (gog-dashboard--item-p (point))
+              (goto-char (point-min))
+              (gog-dashboard-next-item))))))))
 
 (defun gog-dashboard--revert (&rest _)
   "Read the threads and events of the dashboard again."
-  (setq gog-dashboard--loading t)
-  (setq mode-line-process ":loading")
-  (gog-dashboard--render)
-  (vow-catch (gog-dashboard--load (current-buffer))
-             (let ((buffer (current-buffer)))
-               (lambda (reason)
-                 (when (buffer-live-p buffer)
-                   (with-current-buffer buffer
-                     (setq gog-dashboard--loading nil)
-                     (setq mode-line-process ":error")
-                     (gog-dashboard--render)))
-                 (gog-report reason)))))
+  (if (not (local-variable-p 'gog-dashboard--accounts))
+      (gog--load-accounts
+       (current-buffer)
+       (lambda (accounts)
+         (setq gog-dashboard--accounts accounts)
+         (gog-dashboard--revert)))
+    (setq gog-dashboard--loading t)
+    (setq mode-line-process ":loading")
+    (gog-dashboard--render)
+    (let ((buffer (current-buffer))
+          (load (gog--begin-load)))
+      (vow-catch (gog-dashboard--load buffer)
+                 (lambda (reason)
+                   (when (gog--current-load-p buffer load)
+                     (with-current-buffer buffer
+                       (setq gog-dashboard--loading nil)
+                       (setq mode-line-process ":error")
+                       (gog-dashboard--render))
+                     (gog-report reason)))))))
 
 (defun gog-dashboard--bookmark-record ()
   "Return a bookmark record that opens the dashboard."
@@ -243,13 +254,9 @@
       (unless (derived-mode-p 'gog-dashboard-mode)
         (gog-dashboard-mode)))
     (pop-to-buffer-same-window buffer)
-    (vow-catch
-     (vow-then (gog-account-list)
-               (lambda (accounts)
-                 (with-current-buffer buffer
-                   (setq gog-dashboard--accounts accounts)
-                   (gog-dashboard--revert))))
-     #'gog-report)
+    (with-current-buffer buffer
+      (kill-local-variable 'gog-dashboard--accounts)
+      (gog-dashboard--revert))
     buffer))
 
 (defun gog-dashboard--item-p (pos)

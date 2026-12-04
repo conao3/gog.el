@@ -56,6 +56,10 @@
   "The gog executable."
   :type 'string)
 
+(defcustom gog-process-timeout 30
+  "Maximum time in seconds to wait for a gog command."
+  :type 'number)
+
 (defcustom gog-accounts nil
   "Accounts that the commands read, as gog aliases or email addresses.
 When nil, use every account that `gog auth list' reports."
@@ -112,6 +116,90 @@ The data is (MESSAGE CODE CLASS)."
     (`(,symbol . ,data) (list (error-message-string (cons symbol data)) nil nil))
     (_ (list (format "%S" reason) nil nil))))
 
+(defvar-local gog--load nil
+  "Current view load and its process cancellation functions.")
+
+(defvar gog--process-load nil
+  "View load to which a newly started process belongs.")
+
+(defun gog--cancel-load ()
+  "Cancel the current view load."
+  (let ((load gog--load))
+    (setq gog--load nil)
+    (dolist (cancel (cdr load))
+      (funcall cancel))))
+
+(defun gog--begin-load ()
+  "Replace the current view load and return its new identity."
+  (gog--cancel-load)
+  (add-hook 'kill-buffer-hook #'gog--cancel-load nil t)
+  (add-hook 'change-major-mode-hook #'gog--cancel-load nil t)
+  (setq gog--load (list 'load)))
+
+(defun gog--current-load-p (buffer load)
+  "Return non-nil if BUFFER still expects results from LOAD."
+  (and (buffer-live-p buffer)
+       (eq load (buffer-local-value 'gog--load buffer))))
+
+(defun gog--process (command)
+  "Run COMMAND and return a vow for its standard output."
+  (vow-new
+   (lambda (resolve reject)
+     (let ((stdout (generate-new-buffer " *gog stdout*"))
+           (stderr (generate-new-buffer " *gog stderr*"))
+           (timeout gog-process-timeout)
+           (load gog--process-load)
+           process errors timer cancel done)
+       (cl-labels
+           ((cleanup ()
+              (setq done t)
+              (when load (setcdr load (delq cancel (cdr load))))
+              (when timer (cancel-timer timer))
+              (dolist (child (list process errors))
+                (when (and child (process-live-p child))
+                  (delete-process child)))
+              (kill-buffer stdout)
+              (kill-buffer stderr))
+            (finish (&rest _)
+              (when (and process (not done)
+                         (not (process-live-p process))
+                         (not (process-live-p errors)))
+                (let ((status (process-status process))
+                      (code (process-exit-status process))
+                      (output (with-current-buffer stdout (buffer-string)))
+                      (diagnostic (with-current-buffer stderr (buffer-string))))
+                  (cleanup)
+                  (if (and (eq status 'exit) (zerop code))
+                      (funcall resolve output)
+                    (funcall reject
+                             (list 'vow-process-failed command status code diagnostic))))))
+            (expire ()
+              (unless done
+                (cleanup)
+                (funcall reject
+                         (list 'gog-error (format "gog timed out after %s seconds" timeout)
+                               nil 'timeout)))))
+         (condition-case err
+             (progn
+               (setq errors (make-pipe-process :name "gog stderr" :buffer stderr
+                                               :noquery t :coding 'utf-8-unix
+                                               :sentinel #'finish))
+               (setq process (make-process :name "gog" :command command
+                                           :buffer stdout :stderr errors
+                                           :connection-type 'pipe :noquery t
+                                           :coding 'utf-8-unix :sentinel #'finish))
+               (setq timer (run-at-time timeout nil #'expire))
+               (when load
+                 (setq cancel
+                       (lambda ()
+                         (unless done
+                           (cleanup)
+                           (funcall reject '(vow-buffer-killed)))))
+                 (push cancel (cdr load))))
+           (error
+            (cleanup)
+            (funcall reject err))))))))
+
 (defun gog-run (account &rest args)
   "Run gog for ACCOUNT with ARGS and return a vow for the parsed JSON.
 ACCOUNT is an alias or an email address, or nil.  `--json' and
@@ -119,13 +207,14 @@ ACCOUNT is an alias or an email address, or nil.  `--json' and
 the vow with nil.  Other failures reject it with a `gog-error' whose
 data is (MESSAGE CODE CLASS)."
   (let ((default-directory (gog--local-directory)))
-    (vow-then (apply #'vow-process gog-program (gog--arguments account args))
+    (vow-then (gog--process (cons gog-program (gog--arguments account args)))
               #'gog--parse-json
               (lambda (reason)
-                (let ((data (gog--error-data reason)))
-                  (if (eql (nth 1 data) 3)
-                      nil
-                    (vow-rejected (cons 'gog-error data))))))))
+                (pcase reason
+                  ((or `(gog-error . ,_) `(vow-buffer-killed . ,_)) (vow-rejected reason))
+                  (_ (let ((data (gog--error-data reason)))
+                       (unless (eql (nth 1 data) 3)
+                         (vow-rejected (cons 'gog-error data))))))))))
 
 (defun gog-error-message (reason)
   "Return a one-line message for the rejection REASON of a gog call."
@@ -148,13 +237,19 @@ data is (MESSAGE CODE CLASS)."
 (defun gog-with-text-file (text function)
   "Write TEXT to a private temporary file and call FUNCTION with its name.
 FUNCTION returns a vow.  The file is deleted when the vow settles."
-  (let ((file (make-temp-file "gog-")))
-    (set-file-modes file #o600)
-    (let ((coding-system-for-write 'utf-8-unix))
-      (with-temp-file file
-        (insert text)))
-    (vow-finally (funcall function file)
-                 (lambda () (ignore-errors (delete-file file))))))
+  (let ((file (make-temp-file "gog-"))
+        (started nil))
+    (unwind-protect
+        (prog1
+            (progn
+              (let ((coding-system-for-write 'utf-8-unix))
+                (with-temp-file file
+                  (insert text)))
+              (vow-finally (funcall function file)
+                           (lambda () (ignore-errors (delete-file file)))))
+          (setq started t))
+      (unless started
+        (ignore-errors (delete-file file))))))
 
 
 ;;; Accounts
@@ -170,6 +265,20 @@ that gog has authorized."
                 (mapcar (lambda (account) (alist-get 'email account))
                         (alist-get 'accounts json))))))
 
+(defun gog--load-accounts (buffer function)
+  "Call FUNCTION in BUFFER with its accounts when they are ready."
+  (with-current-buffer buffer
+    (let* ((load (gog--begin-load))
+           (gog--process-load load))
+      (vow-then (gog-account-list)
+                (lambda (accounts)
+                  (when (gog--current-load-p buffer load)
+                    (with-current-buffer buffer
+                      (funcall function accounts))))
+                (lambda (reason)
+                  (when (gog--current-load-p buffer load)
+                    (gog-report reason)))))))
+
 (defun gog-load-aliases ()
   "Return a vow that reads the gog aliases into `gog--aliases'."
   (if gog--aliases
@@ -181,7 +290,9 @@ that gog has authorized."
                                     (cons (cdr pair) (symbol-name (car pair))))
                                   (alist-get 'aliases json))
                           t)))
-              (lambda (_) (setq gog--aliases t)))))
+              (lambda (reason)
+                (unless (eq (car-safe reason) 'vow-buffer-killed)
+                  (setq gog--aliases t))))))
 
 (defun gog-account-label (account)
   "Return a short label for ACCOUNT, its gog alias when it has one."

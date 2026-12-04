@@ -377,6 +377,7 @@ A thread that was archived or moved to the trash from Emacs is dimmed."
    (propertize
     (cond
      (gog-mail--loading "Searching...")
+     ((and (null gog-mail--threads) gog-mail--errors) "Search returned errors.")
      ((null gog-mail--threads) (format "No threads match %s." gog-mail--query))
      (gog-mail--tokens
       (substitute-command-keys
@@ -407,53 +408,71 @@ A thread that was archived or moved to the trash from Emacs is dimmed."
   "Run the search of BUFFER and show the threads.
 When APPEND is non-nil, read the next page and add its threads."
   (with-current-buffer buffer
-    (let* ((query gog-mail--query)
+    (let* ((load gog--load)
+           (query gog-mail--query)
            (tokens gog-mail--tokens)
            (accounts (if append (mapcar #'car tokens) gog-mail--accounts)))
       (setq gog-mail--loading t)
       (setq mode-line-process ":searching")
       (gog-mail--search-render)
-      (vow-await (vow-all (list (gog-load-aliases)
-                                (gog-mail--load-labels-for accounts))))
-      (let ((results
-             (vow-await
-              (vow-all
-               (mapcar
-                (lambda (account)
-                  (vow-then
-                   (apply #'gog-run-all (list account)
-                          "gmail" "search"
-                          "--max" (number-to-string gog-mail-search-max)
-                          (append (and append
-                                       (list "--page" (cdr (assoc account tokens))))
-                                  (list "--" query)))
-                   #'car))
-                accounts)))))
-        (when (buffer-live-p buffer)
-          (with-current-buffer buffer
-            (pcase-let ((`(,threads ,errors ,next) (gog-mail--merge results)))
-              (setq gog-mail--threads
-                    (if append
-                        (append gog-mail--threads threads)
-                      threads))
-              (setq gog-mail--errors errors)
-              (setq gog-mail--tokens next))
-            (setq gog-mail--loading nil)
-            (setq mode-line-process
-                  (format ":%d%s" (length gog-mail--threads) (if gog-mail--tokens "+" "")))
-            (gog-mail--search-render)))))))
+      (vow-await (let ((gog--process-load load))
+                   (vow-all (list (gog-load-aliases)
+                                  (gog-mail--load-labels-for accounts)))))
+      (when (gog--current-load-p buffer load)
+        (let ((results
+               (vow-await
+                (let ((gog--process-load load))
+                  (vow-all
+                   (mapcar
+                    (lambda (account)
+                      (vow-then
+                       (apply #'gog-run-all (list account)
+                              "gmail" "search"
+                              "--max" (number-to-string gog-mail-search-max)
+                              (append (and append
+                                           (list "--page" (cdr (assoc account tokens))))
+                                      (list "--" query)))
+                       #'car))
+                    accounts))))))
+          (when (gog--current-load-p buffer load)
+            (with-current-buffer buffer
+              (pcase-let ((`(,threads ,errors ,next) (gog-mail--merge results)))
+                (setq gog-mail--threads
+                      (if append
+                          (append gog-mail--threads threads)
+                        threads))
+                (setq gog-mail--errors errors)
+                (setq gog-mail--tokens next))
+              (setq gog-mail--loading nil)
+              (setq mode-line-process
+                    (if (and (null gog-mail--threads) gog-mail--errors)
+                        ":error"
+                      (format ":%d%s" (length gog-mail--threads)
+                              (if gog-mail--tokens "+" ""))))
+              (gog-mail--search-render))))))))
 
-(defun gog-mail--search-revert (&rest _)
-  "Run the search of the current buffer again."
-  (vow-catch (gog-mail--search (current-buffer))
-             (let ((buffer (current-buffer)))
+(defun gog-mail--search-load (append)
+  "Load search results, adding the next page when APPEND is non-nil."
+  (let ((buffer (current-buffer))
+        (load (gog--begin-load)))
+    (vow-catch (gog-mail--search buffer append)
                (lambda (reason)
-                 (when (buffer-live-p buffer)
+                 (when (gog--current-load-p buffer load)
                    (with-current-buffer buffer
                      (setq gog-mail--loading nil)
                      (setq mode-line-process ":error")
-                     (gog-mail--search-render)))
-                 (gog-report reason)))))
+                     (gog-mail--search-render))
+                   (gog-report reason))))))
+
+(defun gog-mail--search-revert (&rest _)
+  "Run the search of the current buffer again."
+  (if (local-variable-p 'gog-mail--accounts)
+      (gog-mail--search-load nil)
+    (gog--load-accounts
+     (current-buffer)
+     (lambda (accounts)
+       (setq gog-mail--accounts accounts)
+       (gog-mail--search-load nil)))))
 
 (defun gog-mail--read-query ()
   "Read a Gmail query, offering `gog-mail-saved-searches'."
@@ -474,21 +493,18 @@ QUERY uses the Gmail search syntax, such as \"in:inbox\" or
         (gog-mail-search-mode))
       (setq gog-mail--query query))
     (pop-to-buffer-same-window buffer)
-    (vow-catch
-     (vow-then (gog-account-list)
-               (lambda (accounts)
-                 (with-current-buffer buffer
-                   (setq gog-mail--accounts accounts)
-                   (gog-mail--search-revert))))
-     #'gog-report)
+    (with-current-buffer buffer
+      (kill-local-variable 'gog-mail--accounts)
+      (gog-mail--search-revert))
     buffer))
 
 (defun gog-mail-search-next-page ()
   "Read the next page of the search and add it to the list."
   (interactive nil gog-mail-search-mode)
-  (if gog-mail--tokens
-      (vow-catch (gog-mail--search (current-buffer) t) #'gog-report)
-    (message "gog-mail: no more threads")))
+  (cond
+   (gog-mail--loading (message "gog-mail: search already in progress"))
+   (gog-mail--tokens (gog-mail--search-load t))
+   (t (message "gog-mail: no more threads"))))
 
 (defun gog-mail--search-bookmark-record ()
   "Return a bookmark record that reruns the search of the current buffer."
@@ -743,7 +759,8 @@ loaded until \\<gog-mail-show-mode-map>\\[gog-mail-show-load-images] is pressed.
   (setq-local imenu-create-index-function #'gog-mail--imenu-index)
   (setq-local bookmark-make-record-function #'gog-mail--show-bookmark-record)
   (visual-line-mode 1)
-  (add-hook 'kill-buffer-hook #'gog-mail--destroy-handles nil t))
+  (add-hook 'kill-buffer-hook #'gog-mail--destroy-handles nil t)
+  (add-hook 'change-major-mode-hook #'gog-mail--destroy-handles nil t))
 
 (defun gog-mail--destroy-handles ()
   "Free the MIME handles of the thread buffer."
@@ -1047,59 +1064,77 @@ the start of the message."
 
 (vow-defun gog-mail--show (buffer)
   "Read the thread of BUFFER and show its messages."
-  (let* ((thread (buffer-local-value 'gog-mail--thread buffer))
+  (let* ((load (buffer-local-value 'gog--load buffer))
+         (thread (buffer-local-value 'gog-mail--thread buffer))
          (account (gog-mail-thread-account thread))
-         (json (vow-await (gog-run account "gmail" "thread" "get"
-                                   (gog-mail-thread-id thread))))
-         (messages (alist-get 'messages (alist-get 'thread json)))
-         (raws (vow-await (vow-all (mapcar (lambda (message)
-                                             (gog-mail--raw account (alist-get 'id message)))
-                                           messages)))))
-    (when (buffer-live-p buffer)
-      (with-current-buffer buffer
-        (gog-mail--destroy-handles)
-        (setq gog-mail--messages
-              (cl-mapcar (lambda (message raw)
-                           (list (alist-get 'id message)
-                                 (alist-get 'headers (alist-get 'payload message))
-                                 (gog-mail-dissect raw)
-                                 nil
-                                 (alist-get 'labelIds message)
-                                 (alist-get 'snippet message)))
-                         messages raws))
-        (let ((inhibit-read-only t))
-          (remove-text-properties (point-min) (point-max) '(gog-mail-rendered nil)))
-        (gog-mail--show-render)
-        (setq mode-line-process nil)))
-    (when (and gog-mail-mark-read-on-open
-               (seq-some (lambda (message) (member "UNREAD" (alist-get 'labelIds message)))
-                         messages))
-      (vow-await (gog-mail--modify-labels thread nil '("UNREAD"))))
+         (json (vow-await (let ((gog--process-load load))
+                            (gog-run account "gmail" "thread" "get"
+                                     (gog-mail-thread-id thread)))))
+         (messages (alist-get 'messages (alist-get 'thread json))))
+    (when (gog--current-load-p buffer load)
+      (let ((raws (vow-await
+                   (let ((gog--process-load load))
+                     (vow-all
+                      (mapcar (lambda (message)
+                                (gog-mail--raw account (alist-get 'id message)))
+                              messages))))))
+        (when (gog--current-load-p buffer load)
+          (with-current-buffer buffer
+            (gog-mail--destroy-handles)
+            (setq gog-mail--messages
+                  (cl-mapcar (lambda (message raw)
+                               (list (alist-get 'id message)
+                                     (alist-get 'headers (alist-get 'payload message))
+                                     (gog-mail-dissect raw)
+                                     nil
+                                     (alist-get 'labelIds message)
+                                     (alist-get 'snippet message)))
+                             messages raws))
+            (let ((inhibit-read-only t))
+              (remove-text-properties (point-min) (point-max) '(gog-mail-rendered nil)))
+            (gog-mail--show-render)
+            (setq mode-line-process nil))
+          (when (and gog-mail-mark-read-on-open
+                     (seq-some (lambda (message) (member "UNREAD" (alist-get 'labelIds message)))
+                               messages))
+            (vow-await (gog-mail--modify-labels thread nil '("UNREAD")))))))
     buffer))
 
 (defun gog-mail--show-revert (&rest _)
   "Read the thread of the current buffer again."
   (setq mode-line-process ":loading")
-  (vow-catch (gog-mail--show (current-buffer))
-             (let ((buffer (current-buffer)))
+  (let ((buffer (current-buffer))
+        (load (gog--begin-load)))
+    (vow-catch (gog-mail--show buffer)
                (lambda (reason)
-                 (when (buffer-live-p buffer)
+                 (when (gog--current-load-p buffer load)
                    (with-current-buffer buffer
-                     (setq mode-line-process ":error")))
-                 (gog-report reason)))))
+                     (setq mode-line-process ":error")
+                     (unless gog-mail--messages
+                       (let ((inhibit-read-only t))
+                         (erase-buffer)
+                         (insert (propertize (gog-error-message reason) 'face 'error) "\n"))))
+                   (gog-report reason))))))
 
 (defun gog-mail-show-thread (thread &optional parent)
   "Show the messages of THREAD, a `gog-mail-thread'.
 PARENT is the list buffer it was opened from."
-  (let ((buffer (get-buffer-create
-                 (format "*gog-thread: %s*"
-                         (truncate-string-to-width
-                          (rfc2047-decode-string (gog-mail-thread-subject thread)) 40 nil nil t)))))
+  (let* ((key (gog-mail--thread-key thread))
+         (buffer
+          (or (seq-find (lambda (candidate)
+                          (when-let* ((shown (buffer-local-value 'gog-mail--thread candidate)))
+                            (equal (gog-mail--thread-key shown) key)))
+                        (buffer-list))
+              (generate-new-buffer
+               (format "*gog-thread: %s*"
+                       (truncate-string-to-width
+                        (rfc2047-decode-string (gog-mail-thread-subject thread)) 40 nil nil t))))))
     (with-current-buffer buffer
       (unless (derived-mode-p 'gog-mail-show-mode)
         (gog-mail-show-mode))
       (setq gog-mail--thread thread)
       (setq gog-mail--parent parent)
+      (gog-mail--destroy-handles)
       (let ((inhibit-read-only t))
         (erase-buffer)
         (setq gog-mail--messages nil)
@@ -1302,6 +1337,9 @@ PARENT is the list buffer it was opened from."
 the message it answers, and :forward the ID of the message it
 forwards.")
 
+(defvar-local gog-mail--saving-draft nil
+  "Whether a save is in progress for this draft buffer.")
+
 (defvar-keymap gog-mail-draft-mode-map
   :doc "Keymap for `gog-mail-draft-mode'."
   "C-c C-c" #'gog-mail-save-draft
@@ -1375,7 +1413,9 @@ to Cc."
                      (let ((dom (libxml-parse-html-region (point-min) (point-max))))
                        (erase-buffer)
                        (let ((shr-use-fonts nil)
-                             (shr-width 72))
+                             (shr-width 72)
+                             (shr-blocked-images ".")
+                             (untrusted-content t))
                          (shr-insert-document dom)))
                      (buffer-substring-no-properties (point-min) (point-max)))
                  (gog-mail-part-text part)))
@@ -1430,9 +1470,12 @@ DRAFT is the plist stored in `gog-mail--draft'.  Return the buffer."
    "%" "%%"
    (concat " Draft of "
            (gog-mail--account-email (plist-get gog-mail--draft :account))
-           (if-let* ((time (plist-get gog-mail--draft :saved)))
-               (format-time-string "  saved %H:%M" time)
-             "  not saved")
+           (cond
+            (gog-mail--saving-draft "  saving...")
+            ((buffer-modified-p) "  unsaved edits")
+            ((plist-get gog-mail--draft :saved)
+             (format-time-string "  saved %H:%M" (plist-get gog-mail--draft :saved)))
+            (t "  not saved"))
            "   "
            (substitute-command-keys
             "\\`C-c C-c' save and close  \\`C-x C-s' save  \\`C-c C-k' discard"))))
@@ -1442,42 +1485,49 @@ DRAFT is the plist stored in `gog-mail--draft'.  Return the buffer."
   (when-let* ((index (gog-mail--message-index-at (point))))
     (seq-take (nth index gog-mail--messages) 3)))
 
-(vow-defun gog-mail--last-message (thread)
-  "Return (ID HEADERS HANDLE) of the last message of THREAD."
+(vow-defun gog-mail--last-message (thread include-text)
+  "Return the last message ID, headers and optional text of THREAD.
+Fetch and decode the message body when INCLUDE-TEXT is non-nil."
   (let* ((account (gog-mail-thread-account thread))
          (json (vow-await (gog-run account "gmail" "thread" "get"
                                    (gog-mail-thread-id thread))))
          (message (car (last (alist-get 'messages (alist-get 'thread json)))))
-         (id (alist-get 'id message))
-         (raw (vow-await (gog-mail--raw account id))))
-    (list id
-          (alist-get 'headers (alist-get 'payload message))
-          (gog-mail-dissect raw))))
+         (id (or (alist-get 'id message) (user-error "This thread has no messages")))
+         (headers (alist-get 'headers (alist-get 'payload message))))
+    (list id headers
+          (when include-text
+            (let* ((raw (vow-await (gog-mail--raw account id)))
+                   (handle (gog-mail-dissect raw)))
+              (unwind-protect
+                  (gog-mail-message-text handle)
+                (when handle (mm-destroy-parts handle))))))))
 
-(defun gog-mail--target-message ()
-  "Return a vow for (THREAD ID HEADERS HANDLE) of the message to answer.
-In a thread buffer it is the message at point, elsewhere the last
-message of the thread at point."
+(defun gog-mail--target-message (&optional include-text)
+  "Return a vow for (THREAD ID HEADERS TEXT) of the message to answer.
+Read the body when INCLUDE-TEXT is non-nil.  In a thread buffer
+use the message at point, elsewhere use the last message."
   (let ((thread (gog-mail--current-thread)))
     (if-let* (((derived-mode-p 'gog-mail-show-mode))
               (message (gog-mail--message-at-point)))
-        (vow-resolved (cons thread message))
-      (vow-then (gog-mail--last-message thread)
+        (pcase-let ((`(,id ,headers ,handle) message))
+          (vow-resolved (list thread id headers
+                              (when include-text (gog-mail-message-text handle)))))
+      (vow-then (gog-mail--last-message thread include-text)
                 (lambda (message) (cons thread message))))))
 
 (defun gog-mail--reply (all)
   "Open a reply draft to the message at point; to every recipient if ALL."
   (vow-catch
    (vow-then
-    (vow-all (list (gog-load-aliases) (gog-mail--target-message)))
+    (vow-all (list (gog-load-aliases) (gog-mail--target-message t)))
     (lambda (values)
-      (pcase-let* ((`(,thread ,id ,headers ,handle) (nth 1 values))
+      (pcase-let* ((`(,thread ,id ,headers ,text) (nth 1 values))
                    (account (gog-mail-thread-account thread))
                    (`(,to ,cc ,subject)
                     (gog-mail-reply-headers headers (gog-mail--account-email account) all)))
         (gog-mail--draft-buffer
          account to cc subject
-         (concat "\n\n" (gog-mail-quote headers (gog-mail-message-text handle)))
+         (concat "\n\n" (gog-mail-quote headers text))
          (list :reply-to id)))))
    #'gog-report))
 
@@ -1499,7 +1549,7 @@ message, whose attachments are kept."
   (vow-catch
    (vow-then (gog-mail--target-message)
              (lambda (target)
-               (pcase-let* ((`(,thread ,id ,headers ,_handle) target)
+               (pcase-let* ((`(,thread ,id ,headers ,_text) target)
                             (subject (or (gog-mail--header headers "Subject") "")))
                  (gog-mail--draft-buffer
                   (gog-mail-thread-account thread) "" "" (concat "Fwd: " subject) ""
@@ -1562,6 +1612,8 @@ are header values; empty ones are left out."
 (defun gog-mail--save-draft (close)
   "Save the message in the current buffer as a Gmail draft.
 When CLOSE is non-nil, kill the buffer after saving."
+  (when gog-mail--saving-draft
+    (user-error "A draft save is already in progress"))
   (let* ((draft (or gog-mail--draft (user-error "Not a gog draft buffer")))
          (field (lambda (name)
                   (string-trim (or (save-excursion
@@ -1578,38 +1630,52 @@ When CLOSE is non-nil, kill the buffer after saving."
                  (re-search-forward (concat "^" (regexp-quote mail-header-separator) "$"))
                  (forward-line 1)
                  (buffer-substring-no-properties (point) (point-max))))
-         (buffer (current-buffer)))
+         (buffer (current-buffer))
+         (tick (buffer-chars-modified-tick)))
     (when (and (plist-get draft :forward) (string-empty-p to))
       (user-error "A forward needs a To address"))
     (when (and (plist-get draft :forward) (plist-get draft :draft-id))
       (user-error "This forward is saved; change it in Gmail"))
     (message "gog-mail: saving the draft...")
+    (setq gog-mail--saving-draft t)
     (vow-catch
      (vow-then
-      (gog-with-text-file
-       body
-       (lambda (file)
-         (apply #'gog-run (plist-get draft :account)
-                (gog-mail-draft-arguments draft to cc bcc subject file))))
+      (vow-try
+       (lambda ()
+         (gog-with-text-file
+          body
+          (lambda (file)
+            (apply #'gog-run (plist-get draft :account)
+                   (gog-mail-draft-arguments draft to cc bcc subject file))))))
       (lambda (json)
         (when (buffer-live-p buffer)
           (with-current-buffer buffer
-            (setq gog-mail--draft
-                  (plist-put (plist-put gog-mail--draft :saved (current-time))
-                             :draft-id (or (alist-get 'draftId json)
-                                           (plist-get gog-mail--draft :draft-id))))
-            (set-buffer-modified-p nil)
-            (force-mode-line-update)
-            (when close
-              (kill-buffer))))
+            (when gog-mail-draft-mode
+              (setq gog-mail--draft
+                    (plist-put (plist-put gog-mail--draft :saved (current-time))
+                               :draft-id (or (alist-get 'draftId json)
+                                             (plist-get gog-mail--draft :draft-id))))
+              (setq gog-mail--saving-draft nil)
+              (force-mode-line-update)
+              (when (= tick (buffer-chars-modified-tick))
+                (set-buffer-modified-p nil)
+                (when close
+                  (kill-buffer))))))
         (message "gog-mail: saved draft %s in %s"
                  (or (alist-get 'draftId json) "")
                  (gog-account-label (plist-get draft :account)))))
-     #'gog-report)))
+     (lambda (reason)
+       (when (buffer-live-p buffer)
+         (with-current-buffer buffer
+           (setq gog-mail--saving-draft nil)
+           (force-mode-line-update)))
+       (gog-report reason)))))
 
 (defun gog-mail-discard-draft ()
   "Discard the draft in the current buffer."
   (interactive nil gog-mail-draft-mode)
+  (when gog-mail--saving-draft
+    (user-error "A draft save is already in progress"))
   (when (or (not (buffer-modified-p)) (y-or-n-p "Discard this draft? "))
     (set-buffer-modified-p nil)
     (kill-buffer)))

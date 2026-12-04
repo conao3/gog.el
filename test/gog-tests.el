@@ -448,4 +448,144 @@
             '(2 t "t-1"
                 "--json --no-input --account you@example.com gmail search --max 20 -- is:unread in:inbox"))))
 
+(cort-deftest gog/timeout
+  '((:equal (gog-tests--with-fake dir
+              (let* ((gog-process-timeout 0.1)
+                     (before (process-list))
+                     (reason (gog-tests--rejection
+                              (gog-run "slow@example.com" "gmail" "search" "x"))))
+                (list (cadr reason)
+                      (seq-difference (process-list) before))))
+            '("gog timed out after 0.1 seconds" nil))))
+
+(cort-deftest gog/temporary-file-on-error
+  '((:equal (let (file)
+              (unwind-protect
+                  (progn
+                    (ignore-errors
+                      (gog-with-text-file "hello" (lambda (path)
+                                                    (setq file path)
+                                                    (error "Failed to start"))))
+                    (file-exists-p file))
+                (when (and file (file-exists-p file))
+                  (delete-file file))))
+            nil)))
+
+(cort-deftest gog-mail/reopen-frees-parts
+  '((:equal (gog-tests--with-fake dir
+              (save-window-excursion
+                (let* ((gog-mail-mark-read-on-open nil)
+                       (thread (gog-mail-thread-create :account "you@example.com"
+                                                       :id "t-1" :subject "Lunch"))
+                       (buffer (gog-mail-show-thread thread)))
+                  (unwind-protect
+                      (with-current-buffer buffer
+                        (vow-wait (gog-mail--show buffer) 10)
+                        (let* ((handle (nth 2 (car gog-mail--messages)))
+                               (part (mm-handle-buffer (car (gog-mail--leaves handle)))))
+                          (gog-mail-show-thread thread)
+                          (buffer-live-p part)))
+                    (kill-buffer buffer)))))
+            nil)))
+
+(cort-deftest gog-mail/draft-edited-during-save
+  '((:equal (gog-tests--with-fake dir
+              (save-window-excursion
+                (let ((buffer (gog-mail--draft-buffer "you@example.com" "friend@example.com"
+                                                     "" "予定: 100% \"はい\"" "一行目\n" nil)))
+                  (unwind-protect
+                      (with-current-buffer buffer
+                        (let ((saving (gog-mail-save-draft)))
+                          (goto-char (point-max))
+                          (insert "二行目\n")
+                          (vow-wait saving 10)
+                          (and (buffer-live-p buffer)
+                               (list (buffer-modified-p)
+                                     (plist-get gog-mail--draft :draft-id)
+                                     (gog-tests--file dir "body")))))
+                    (when (buffer-live-p buffer)
+                      (with-current-buffer buffer (set-buffer-modified-p nil))
+                      (kill-buffer buffer))))))
+            '(t "r-1" "\n一行目\n"))))
+
+(cort-deftest gog-calendar/ignore-old-load
+  '((:equal (gog-tests--with-fake dir
+              (with-temp-buffer
+                (gog-calendar-mode)
+                (setq gog-calendar--start (gog-calendar--parse-date "2026-11-23")
+                      gog-calendar--accounts '("you@example.com"))
+                (let ((slow (vow-with-resolvers))
+                      (fast (vow-with-resolvers))
+                      (started (vow-with-resolvers)))
+                  (cl-letf (((symbol-function 'gog-run-all)
+                             (lambda (_accounts &rest args)
+                               (if (string-prefix-p "2026-11-23" (cadr (member "--from" args)))
+                                   (progn (funcall (cadr started)) (car slow))
+                                 (car fast)))))
+                    (let ((old (gog-calendar--revert)))
+                      (vow-wait (car started) 10)
+                      (setq gog-calendar--start (gog-calendar--parse-date "2026-11-30"))
+                      (let ((new (gog-calendar--revert)))
+                        (funcall (cadr fast) nil)
+                        (vow-wait new 10))
+                      (funcall (cadr slow)
+                               '(("you@example.com" . ((events . (((id . "old")
+                                                                  (summary . "Old event")
+                                                                  (start (date . "2026-11-24"))
+                                                                  (end (date . "2026-11-25")))))))))
+                      (vow-wait old 10)
+                      (mapcar #'gog-calendar-event-id gog-calendar--events))))))
+            nil)))
+
+(cort-deftest gog/kill-buffer-cancels-read
+  '((:equal (gog-tests--with-fake dir
+              (let ((buffer (generate-new-buffer " *gog-tests-cancel*"))
+                    (before (process-list))
+                    running)
+                (with-current-buffer buffer
+                  (let ((gog--process-load (gog--begin-load)))
+                    (setq running (gog-run "slow@example.com" "gmail" "search" "x"))))
+                (kill-buffer buffer)
+                (list (car (gog-tests--rejection running))
+                      (seq-difference (process-list) before))))
+            '(vow-buffer-killed nil))))
+
+(cort-deftest gog-mail/threads-with-the-same-subject
+  '((:equal (gog-tests--with-fake dir
+              (save-window-excursion
+                (let* ((first (gog-mail-show-thread
+                               (gog-mail-thread-create :account "you@example.com"
+                                                       :id "t-1" :subject "Lunch")))
+                       (second (gog-mail-show-thread
+                                (gog-mail-thread-create :account "you@example.org"
+                                                        :id "t-1" :subject "Lunch"))))
+                  (unwind-protect
+                      (list (eq first second)
+                            (with-current-buffer first
+                              (gog-mail-thread-account gog-mail--thread)))
+                    (kill-buffer first)
+                    (when (buffer-live-p second)
+                      (kill-buffer second))))))
+            '(nil "you@example.com"))))
+
+(cort-deftest gog-calendar/read-time
+  '((:equal (gog-tests--in-toronto
+              (let ((org-read-date-popup-calendar nil))
+                (mapcar (lambda (answer)
+                          (cl-letf (((symbol-function 'read-string)
+                                     (lambda (&rest _) answer)))
+                            (pcase-let ((`(,time . ,all-day) (gog-calendar--read-time "Start:")))
+                              (list (format-time-string (if all-day "%F" "%F %R") time)
+                                    all-day))))
+                        '("2026-12-05 10:00" "2026-12-05"))))
+            '(("2026-12-05 10:00" nil) ("2026-12-05" t)))))
+
+(cort-deftest gog-mail/search-error-footer
+  '((:equal (with-temp-buffer
+              (setq gog-mail--query "in:inbox"
+                    gog-mail--errors '(("broken@example.com" . "No auth")))
+              (list (not (null (string-match-p "Search returned errors" (gog-mail--footer))))
+                    (string-match-p "No threads match" (gog-mail--footer))))
+            '(t nil))))
+
 ;;; gog-tests.el ends here
