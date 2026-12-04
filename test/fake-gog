@@ -29,7 +29,18 @@ case "$1 $2 $3" in
   "gmail labels modify" | "gmail archive "* | "gmail trash "*) echo '{"ok":true}' ;;
   "gmail search "*)
     case "$account" in
-      you@example.com) cat "$here/fixtures/search-example-com.json" ;;
+      you@example.com)
+        if [ "$5" = "--page" ]; then
+          if [ ! -f "$dir/retry-page" ]; then
+            : > "$dir/retry-page"
+            echo 'Temporary backend failure' >&2
+            exit 1
+          fi
+          echo '{"threads":[{"id":"t-4","subject":"Next page"}]}'
+        else
+          cat "$here/fixtures/search-example-com.json"
+        fi
+        ;;
       you@example.org) cat "$here/fixtures/search-example-org.json" ;;
       broken@example.com)
         echo '{"error":{"class":"auth_required","code":4,"message":"No auth for gmail broken@example.com."}}'

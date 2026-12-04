@@ -545,6 +545,25 @@ The week contains DATE, a Lisp time, or today."
                (and (get-text-property (point) 'gog-calendar-event) (point)))))
     (if pos (goto-char pos) (message "gog-calendar: first event"))))
 
+(defun gog-calendar--event-when (event)
+  "Return the date and time range of EVENT for its details."
+  (let* ((start (gog-calendar-event-start event))
+         (end (gog-calendar-event-end event))
+         (start-day (gog-calendar--day-start start)))
+    (if (gog-calendar-event-all-day event)
+        (let ((last-day (gog-calendar--add-days end -1)))
+          (concat (format-time-string "%F" start-day)
+                  (when (time-less-p start-day last-day)
+                    (format-time-string " - %F" last-day))
+                  " (all day)"))
+      (format "%s - %s"
+              (format-time-string "%F %a %R" start)
+              (format-time-string
+               (if (time-equal-p start-day (gog-calendar--day-start end))
+                   "%R"
+                 "%F %a %R")
+               end)))))
+
 (defun gog-calendar-show-event ()
   "Show the details of the event at point."
   (interactive nil gog-calendar-mode)
@@ -554,15 +573,7 @@ The week contains DATE, a Lisp time, or today."
       (with-current-buffer standard-output
         (insert (propertize (gog-calendar--summary event) 'face 'bold) "\n\n")
         (pcase-dolist (`(,name . ,value)
-                       `(("When" . ,(if (gog-calendar-event-all-day event)
-                                        (format "%s (all day)"
-                                                (format-time-string "%Y-%m-%d"
-                                                                    (gog-calendar-event-start event)))
-                                      (format "%s - %s"
-                                              (format-time-string "%Y-%m-%d %a %H:%M"
-                                                                  (gog-calendar-event-start event))
-                                              (format-time-string "%H:%M"
-                                                                  (gog-calendar-event-end event)))))
+                       `(("When" . ,(gog-calendar--event-when event))
                          ("Account" . ,(gog-calendar-event-account event))
                          ("Calendar" . ,(gog-calendar--calendar-name event))
                          ("Where" . ,(gog-calendar-event-location event))

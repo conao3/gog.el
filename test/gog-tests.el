@@ -597,4 +597,41 @@
               (gog-mail--read-query))
             "-in:inbox \"100%\"")))
 
+(cort-deftest gog-mail/retry-next-page
+  '((:equal (gog-tests--with-fake dir
+              (let ((buffer (gog-tests--search '("you@example.com" "broken@example.com"))))
+                (unwind-protect
+                    (with-current-buffer buffer
+                      (vow-wait (gog-mail-search-next-page) 10)
+                      (let ((failed (list (mapcar #'car gog-mail--errors) gog-mail--tokens)))
+                        (vow-wait (gog-mail-search-next-page) 10)
+                        (list failed (mapcar #'car gog-mail--errors)
+                              gog-mail--tokens
+                              (mapcar #'gog-mail-thread-id gog-mail--threads))))
+                  (kill-buffer buffer))))
+            '((("broken@example.com" "you@example.com") (("you@example.com" . "page-2")))
+              ("broken@example.com") nil ("t-1" "t-3" "t-4")))))
+
+(cort-deftest gog-calendar/multi-day-details
+  '((:equal (gog-tests--in-toronto
+              (save-window-excursion
+                (with-temp-buffer
+                  (let ((inhibit-read-only t))
+                    (gog-calendar-mode)
+                    (gog-calendar--insert-event (car (gog-tests--events)))
+                    (goto-char (point-min))
+                    (gog-calendar-show-event)
+                    (with-current-buffer "*gog-event*"
+                      (prog1 (and (string-match-p "2026-11-26 - 2026-11-28 (all day)" (buffer-string)) t)
+                        (kill-buffer)))))))
+            t)))
+
+(cort-deftest gog-calendar/overnight-details
+  '((:equal (gog-tests--in-toronto
+              (gog-calendar--event-when
+               (gog-calendar-event-create
+                :start (gog-parse-time "2026-11-27T23:00:00-05:00")
+                :end (gog-parse-time "2026-11-28T01:30:00-05:00"))))
+            "2026-11-27 Fri 23:00 - 2026-11-28 Sat 01:30")))
+
 ;;; gog-tests.el ends here

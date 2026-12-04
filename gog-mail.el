@@ -441,8 +441,16 @@ When APPEND is non-nil, read the next page and add its threads."
                       (if append
                           (append gog-mail--threads threads)
                         threads))
-                (setq gog-mail--errors errors)
-                (setq gog-mail--tokens next))
+                (setq gog-mail--errors
+                      (append (and append
+                                   (seq-remove (lambda (entry) (member (car entry) accounts))
+                                               gog-mail--errors))
+                              errors))
+                (setq gog-mail--tokens
+                      (append next
+                              (and append
+                                   (seq-filter (lambda (entry) (assoc (car entry) errors))
+                                               tokens)))))
               (setq gog-mail--loading nil)
               (setq mode-line-process
                     (if (and (null gog-mail--threads) gog-mail--errors)
