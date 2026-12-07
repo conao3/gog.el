@@ -1,5 +1,7 @@
 #+author: conao3
 
+*This repository is archived.  Use [[https://github.com/conao3/gwscli.el][gwscli.el]] instead.*
+
 #+html: <p align="center"><img src="docs/assets/banner.png" alt="gog.el: Gmail and Google Calendar in Emacs through the gog CLI" width="880"></p>
 
 #+html: <p align="center"><strong>Gmail and Google Calendar in Emacs through the gog CLI</strong></p>
