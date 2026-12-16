@@ -111,7 +111,7 @@
             nil)
     (:equal (gog-tests--with-fake dir
               (gog-tests--rejection (gog-run "broken@example.com" "gmail" "search" "x")))
-            '(gog-error "No auth for gmail broken@example.com." 4 nil))
+            '(gog-error "No auth for gmail broken@example.com." 4 "auth_required"))
     (:equal (gog-tests--with-fake dir
               (vow-wait (gog-run "me" "auth" "list") 10)
               (gog-tests--calls dir))
@@ -633,5 +633,165 @@
                 :start (gog-parse-time "2026-11-27T23:00:00-05:00")
                 :end (gog-parse-time "2026-11-28T01:30:00-05:00"))))
             "2026-11-27 Fri 23:00 - 2026-11-28 Sat 01:30")))
+
+
+(cort-deftest gog/structured-error-and-invalid-json
+  '((:equal (gog-tests--with-fake dir
+              (gog-tests--rejection
+               (gog-run "structured@example.com" "gmail" "search" "x")))
+            '(gog-error "Wait and retry. Further details." 8 "rate_limit"))
+    (:equal (gog-tests--with-fake dir
+              (vow-wait (gog-run-all '("invalid@example.com" "empty@example.com")
+                                    "gmail" "search" "x") 10))
+            '(("invalid@example.com" gog-error "gog returned invalid JSON" nil invalid-json)
+              ("empty@example.com")))
+    (:equal (gog--error-data '(vow-process-failed ("gog") signal 3 ""))
+            '("terminated by signal 3" nil nil))))
+
+(cort-deftest gog/retry-alias-list
+  '((:equal (gog-tests--with-fake dir
+              (write-region "" nil (expand-file-name "fail-alias-list" dir) nil 'silent)
+              (vow-wait (gog-load-aliases) 10)
+              (let ((before (gog-account-label "you@example.com")))
+                (vow-wait (gog-load-aliases) 10)
+                (list before (gog-account-label "you@example.com"))))
+            '("you@example.com" "me"))))
+
+(cort-deftest gog/change-mode-cancels-read
+  '((:equal (gog-tests--with-fake dir
+              (with-temp-buffer
+                (text-mode)
+                (let* ((before (process-list))
+                       (gog--process-load (gog--begin-load))
+                       (running (gog-run "slow@example.com" "gmail" "search" "x")))
+                  (fundamental-mode)
+                  (list (car (gog-tests--rejection running))
+                        (seq-difference (process-list) before)))))
+            '(vow-buffer-killed nil))))
+
+(cort-deftest gog-mail/folded-headers
+  '((:equal (gog-mail--header '(((value . "Unknown"))
+                                ((name . "sUbJeCt") (value . "One\r\n two")))
+                              "Subject")
+            "One two")
+    (:equal (gog-mail--header '(((name . "Subject"))) "Subject") nil)))
+
+(cort-deftest gog-mail/named-text-attachment
+  '((:equal (let ((handle (gog-mail-dissect
+                           (encode-coding-string
+                            "MIME-Version: 1.0\r\nContent-Type: text/plain; name=\"note.txt\"\r\n\r\nExample\r\n"
+                            'us-ascii))))
+              (unwind-protect
+                  (list (gog-mail-body-parts handle)
+                        (mapcar #'gog-mail--part-filename (gog-mail-attachments handle)))
+                (mm-destroy-parts handle)))
+            '(nil ("note.txt")))))
+
+(cort-deftest gog-mail/unconfirmed-draft-stays-open
+  '((:equal (gog-tests--with-fake dir
+              (save-window-excursion
+                (let ((buffer (gog-mail--draft-buffer "invalid@example.com" "friend@example.com"
+                                                     "" "Example" "Example\n" nil))
+                      reports)
+                  (unwind-protect
+                      (with-current-buffer buffer
+                        (set-buffer-modified-p t)
+                        (cl-letf (((symbol-function 'gog-report)
+                                   (lambda (reason) (push reason reports))))
+                          (vow-wait (gog-mail-save-draft) 10))
+                        (and (buffer-live-p buffer)
+                             (list (buffer-modified-p) gog-mail--saving-draft
+                                   (plist-get gog-mail--draft :draft-id)
+                                   (nth 3 (car reports)))))
+                    (when (buffer-live-p buffer)
+                      (with-current-buffer buffer (set-buffer-modified-p nil))
+                      (kill-buffer buffer))))))
+            '(t nil nil missing-draft-id))))
+
+(cort-deftest gog-calendar/invalid-and-multiline-events
+  '((:equal (gog-tests--in-toronto
+              (pcase-let* ((`(,events ,errors)
+                            (gog-calendar--merge
+                             '(("you@example.com"
+                                (events . (((id . "e-bad") (start (date . "2026-02-30")))
+                                           ((id . "e-dst") (start (date . "2026-11-01"))
+                                            (summary . "First\n second")
+                                            (location . "Room\r\n 1"))))))))
+                           (event (car events)))
+                (with-temp-buffer
+                  (gog-calendar--insert-event event)
+                  (list (mapcar #'gog-calendar-event-id events) errors
+                        (round (float-time (time-subtract (gog-calendar-event-end event)
+                                                         (gog-calendar-event-start event))))
+                        (how-many "\n" (point-min) (point-max))
+                        (and (string-match-p "First second  @ Room 1" (buffer-string)) t)
+                        (gog-calendar-event-location event)))))
+            '(("e-dst") (("you@example.com" . "Ignored 1 invalid calendar event"))
+              90000 1 t "Room\r\n 1"))))
+
+(cort-deftest gog-calendar/change-stale-mode
+  '((:equal (with-temp-buffer
+              (gog-calendar-mode)
+              (let ((callback (gog-calendar--after-change "changed an event")))
+                (fundamental-mode)
+                (setq-local revert-buffer-function (lambda (&rest _) (error "Wrong mode")))
+                (funcall callback nil)
+                t))
+            t)))
+
+(cort-deftest gog/copy-links-in-views
+  '((:equal (gog-tests--with-fake dir
+              (let ((search (gog-tests--search '("you@example.com")))
+                    (kill-ring nil)
+                    (interprogram-cut-function nil)
+                    (thread (gog-mail-thread-create :account "you@example.org" :id "t-1"))
+                    (event (gog-calendar-event-create :link "https://calendar.example.org/event/e-1"))
+                    records)
+                (unwind-protect
+                    (progn
+                      (with-current-buffer search
+                        (goto-char (point-min))
+                        (vow-wait (call-interactively (key-binding (kbd "W"))) 10)
+                        (push (car kill-ring) records))
+                      (with-temp-buffer
+                        (gog-mail-show-mode)
+                        (setq gog-mail--thread thread)
+                        (vow-wait (call-interactively (key-binding (kbd "W"))) 10)
+                        (push (car kill-ring) records))
+                      (with-temp-buffer
+                        (gog-calendar-mode)
+                        (let ((inhibit-read-only t))
+                          (insert (propertize "event\n" 'gog-calendar-event event)))
+                        (goto-char (point-min))
+                        (call-interactively (key-binding (kbd "W")))
+                        (push (car kill-ring) records))
+                      (with-temp-buffer
+                        (gog-dashboard-mode)
+                        (let ((inhibit-read-only t))
+                          (insert (propertize "thread\n" 'gog-mail-thread thread)
+                                  (propertize "event\n" 'gog-calendar-event event)))
+                        (goto-char (point-min))
+                        (vow-wait (call-interactively (key-binding (kbd "W"))) 10)
+                        (push (car kill-ring) records)
+                        (forward-line)
+                        (call-interactively (key-binding (kbd "W")))
+                        (push (car kill-ring) records))
+                      (nreverse records))
+                  (kill-buffer search))))
+            '("https://mail.example.com/threads/t-1"
+              "https://mail.example.org/threads/t-1"
+              "https://calendar.example.org/event/e-1"
+              "https://mail.example.org/threads/t-1"
+              "https://calendar.example.org/event/e-1"))
+    (:equal (with-temp-buffer
+              (insert (propertize "event" 'gog-calendar-event
+                                  (gog-calendar-event-create :link "")))
+              (goto-char (point-min))
+              (condition-case err (gog-calendar-copy-link) (user-error err)))
+            '(user-error "The event has no link"))
+    (:equal (gog-tests--with-fake dir
+              (gog-tests--rejection
+               (gog-mail--thread-url (gog-mail-thread-create :account "empty@example.com" :id "t-1"))))
+            '(gog-error "The thread has no link" nil missing-link))))
 
 ;;; gog-tests.el ends here

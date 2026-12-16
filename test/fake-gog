@@ -24,7 +24,14 @@ copy_file_argument() {
 }
 case "$1 $2 $3" in
   "auth list "*) cat "$here/fixtures/auth-list.json" ;;
-  "auth alias list") cat "$here/fixtures/alias-list.json" ;;
+  "auth alias list")
+    if [ -f "$dir/fail-alias-list" ]; then
+      rm "$dir/fail-alias-list"
+      echo 'Temporary alias lookup failure' >&2
+      exit 1
+    fi
+    cat "$here/fixtures/alias-list.json"
+    ;;
   "gmail labels list") cat "$here/fixtures/labels.json" ;;
   "gmail labels modify" | "gmail archive "* | "gmail trash "*) echo '{"ok":true}' ;;
   "gmail search "*)
@@ -36,7 +43,7 @@ case "$1 $2 $3" in
             echo 'Temporary backend failure' >&2
             exit 1
           fi
-          echo '{"threads":[{"id":"t-4","subject":"Next page"}]}'
+          echo '{"threads":[{"id":"t-3","subject":"Repeated across pages"},{"id":"t-4","subject":"Next page"}]}'
         else
           cat "$here/fixtures/search-example-com.json"
         fi
@@ -47,15 +54,31 @@ case "$1 $2 $3" in
         echo 'No auth for gmail broken@example.com.' >&2
         exit 4
         ;;
+      structured@example.com)
+        printf '%s\n' '{"error":{"class":"rate_limit","message":"Wait and retry.\nFurther details."}}'
+        exit 8
+        ;;
+      invalid@example.com) echo '{"threads":[' ;;
       empty@example.com) exit 3 ;;
       slow@example.com) exec sleep 2 ;;
     esac
     ;;
   "gmail thread get") cat "$here/fixtures/thread.json" ;;
+  "gmail url "*)
+    case "$account" in
+      you@example.com) echo '{"urls":[{"url":"https://mail.example.com/threads/t-1"}]}' ;;
+      you@example.org) echo '{"urls":[{"url":"https://mail.example.org/threads/t-1"}]}' ;;
+      *) echo '{"urls":[]}' ;;
+    esac
+    ;;
   "gmail raw "*) cat "$here/fixtures/raw.json" ;;
   "gmail drafts create")
     copy_file_argument body --body-file "$@"
-    echo '{"draftId":"r-1","message":{"id":"m-draft","threadId":"t-1"}}'
+    if [ "$account" = "invalid@example.com" ]; then
+      echo '{"message":{"id":"m-draft"}}'
+    else
+      echo '{"draftId":"r-1","message":{"id":"m-draft","threadId":"t-1"}}'
+    fi
     ;;
   "calendar events "*) cat "$here/fixtures/events.json" ;;
   "calendar calendars "*) echo '{"calendars":[{"id":"you@example.com","summary":"Personal"},{"id":"holidays@example.com","summary":"Holidays"}]}' ;;

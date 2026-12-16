@@ -67,6 +67,7 @@ Every buffer lists its keys with =?= (=describe-mode=), and shows a short hint f
 | =+= / =-=       | Add or remove a label         |
 | =d=             | Move to the trash             |
 | =o=             | Open in Gmail in a browser    |
+| =W=             | Copy the Gmail thread link    |
 | =>=             | Read the next page            |
 | =r= / =R=       | Reply or reply to all         |
 | =f=             | Forward                       |
@@ -90,7 +91,7 @@ Each message starts with a heading line (sender and date).  Read messages are fo
 | =i=                   | Load remote images                               |
 | =H=                   | Switch between plain text and HTML               |
 | =w=                   | Save the attachment at point (or press =RET= on it) |
-| =a u * + - d o=       | Same as in the search buffer                     |
+| =a u * + - d o W=     | Same as in the search buffer                     |
 | =r= / =R= / =f= / =c= | Same as in the search buffer                     |
 | =g=                   | Read the thread again                            |
 | =q=                   | Close the thread                                 |
@@ -106,7 +107,7 @@ Each message starts with a heading line (sender and date).  Read messages are fo
 | =C-x C-s= | Save as a Gmail draft and keep editing    |
 | =C-c C-k= | Discard                                   |
 
-Saving again updates the same draft.  A reply quotes the message with =message-citation-line-format= and keeps the thread; a forward keeps the attachments of the original and puts the text of the buffer above it.
+Saving again updates the same draft.  If gog cannot confirm a save, the buffer stays open.  A reply quotes the message with =message-citation-line-format= and keeps the thread; a forward keeps the attachments of the original and puts the text of the buffer above it.  Edit a saved forward in Gmail so its attachments are preserved.
 
 ** Calendar
 [[file:images/calendar.png]]
@@ -125,10 +126,11 @@ Saving again updates the same draft.  A reply quotes the message with =message-c
 | =d=       | Delete the event                          |
 | =R=       | Answer the invitation                     |
 | =o=       | Open in Google Calendar in a browser      |
+| =W=       | Copy the Google Calendar event link       |
 | =g=       | Read the events again                     |
 
 ** Dashboard
-=M-x gog-dashboard= shows the threads of =gog-dashboard-mail-query= and the events of the next =gog-dashboard-days= days.  =n= and =p= move between threads and events.  On a thread line, the keys of the search buffer work; on an event line, =RET=, =d= and =o= work as in the calendar.  =m= starts a search and =C= opens the calendar.
+=M-x gog-dashboard= shows the threads of =gog-dashboard-mail-query= and the events of the next =gog-dashboard-days= days.  =n= and =p= move between threads and events.  On a thread line, the keys of the search buffer work; on an event line, =RET=, =d=, =o= and =W= work as in the calendar.  =m= starts a search and =C= opens the calendar.
 
 ** Bookmarks
 =C-x r m= in a search, thread, calendar or dashboard buffer makes a bookmark that opens it again.
@@ -147,7 +149,7 @@ Saving again updates the same draft.  A reply quotes the message with =message-c
 - =gog-dashboard-mail-query=, =gog-dashboard-mail-max=, =gog-dashboard-days=: what the dashboard shows.
 
 * Contribution
-Development uses [[https://nixos.org][Nix]] and [[https://github.com/conao3/keg.el][keg]].
+Development uses [[https://nixos.org][Nix]] and [[https://github.com/conao3/keg.el][keg]].  The test suite uses =test/fake-gog= and does not contact Google accounts.
 
 #+begin_src shell
   nix develop                       # Enter the development shell

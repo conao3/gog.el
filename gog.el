@@ -45,6 +45,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'parse-time)
+(require 'json)
 (require 'vow)
 
 (defgroup gog nil
@@ -101,17 +102,39 @@ ACCOUNT is an alias or an email address, or nil for no account."
                        :null-object nil
                        :false-object nil)))
 
+(defun gog--decode-response (output)
+  "Decode successful gog OUTPUT, rejecting malformed JSON."
+  (condition-case nil
+      (gog--parse-json output)
+    ((json-parse-error json-end-of-file json-trailing-content)
+     (signal 'gog-error '("gog returned invalid JSON" nil invalid-json)))))
+
+(defun gog--one-line (string)
+  "Return STRING with folded line breaks replaced by spaces."
+  (string-trim (replace-regexp-in-string "[ \t]*[\r\n]+[ \t\r\n]*" " " string)))
+
+(defun gog--json-error (output)
+  "Return the error object encoded in gog OUTPUT, if present."
+  (when-let* ((json (ignore-errors (gog--parse-json output)))
+              (err (and (listp json) (alist-get 'error json))))
+    (and (listp err) err)))
+
 (defun gog--error-data (reason)
   "Return the data of a `gog-error' for the rejection REASON of a gog run.
 The data is (MESSAGE CODE CLASS)."
   (pcase reason
-    (`(vow-process-failed ,_command ,_status ,code ,stderr)
-     (let* ((json (ignore-errors (gog--parse-json stderr)))
-            (err (and (consp json) (alist-get 'error json))))
-       (list (or (alist-get 'message err)
-                 (car (split-string (or stderr "") "\n" t "[ \t]+"))
-                 (format "exited with code %s" code))
-             code
+    (`(vow-process-failed ,_command ,status ,code ,stderr . ,outputs)
+     (let* ((stderr-error (gog--json-error stderr))
+            (err (or (gog--json-error (car outputs)) stderr-error))
+            (message (alist-get 'message err)))
+       (list (or (and (not stderr-error)
+                      (car (split-string (or stderr "") "[\r\n]+" t "[ \t]+")))
+                 (and (stringp message) (not (string-blank-p message))
+                      (gog--one-line message))
+                 (if (eq status 'signal)
+                     (format "terminated by signal %s" code)
+                   (format "exited with code %s" code)))
+             (and (eq status 'exit) code)
              (alist-get 'class err))))
     (`(,symbol . ,data) (list (error-message-string (cons symbol data)) nil nil))
     (_ (list (format "%S" reason) nil nil))))
@@ -172,7 +195,7 @@ The data is (MESSAGE CODE CLASS)."
                   (if (and (eq status 'exit) (zerop code))
                       (funcall resolve output)
                     (funcall reject
-                             (list 'vow-process-failed command status code diagnostic))))))
+                             (list 'vow-process-failed command status code diagnostic output))))))
             (expire ()
               (unless done
                 (cleanup)
@@ -195,7 +218,8 @@ The data is (MESSAGE CODE CLASS)."
                          (unless done
                            (cleanup)
                            (funcall reject '(vow-buffer-killed)))))
-                 (push cancel (cdr load))))
+                 (push cancel (cdr load)))
+               (finish))
            (error
             (cleanup)
             (funcall reject err))))))))
@@ -208,13 +232,12 @@ the vow with nil.  Other failures reject it with a `gog-error' whose
 data is (MESSAGE CODE CLASS)."
   (let ((default-directory (gog--local-directory)))
     (vow-then (gog--process (cons gog-program (gog--arguments account args)))
-              #'gog--parse-json
+              #'gog--decode-response
               (lambda (reason)
                 (pcase reason
                   ((or `(gog-error . ,_) `(vow-buffer-killed . ,_)) (vow-rejected reason))
-                  (_ (let ((data (gog--error-data reason)))
-                       (unless (eql (nth 1 data) 3)
-                         (vow-rejected (cons 'gog-error data))))))))))
+                  (`(vow-process-failed ,_command exit 3 . ,_) nil)
+                  (_ (vow-rejected (cons 'gog-error (gog--error-data reason)))))))))
 
 (defun gog-error-message (reason)
   "Return a one-line message for the rejection REASON of a gog call."
@@ -290,9 +313,8 @@ that gog has authorized."
                                     (cons (cdr pair) (symbol-name (car pair))))
                                   (alist-get 'aliases json))
                           t)))
-              (lambda (reason)
-                (unless (eq (car-safe reason) 'vow-buffer-killed)
-                  (setq gog--aliases t))))))
+              ;; Alias labels are optional.  A failed lookup can be retried.
+              (lambda (_) nil))))
 
 (defun gog-account-label (account)
   "Return a short label for ACCOUNT, its gog alias when it has one."

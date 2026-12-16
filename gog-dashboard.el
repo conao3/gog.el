@@ -83,6 +83,7 @@
   "f" #'gog-mail-forward
   "c" #'gog-mail-compose
   "o" #'gog-dashboard-browse
+  "W" #'gog-dashboard-copy-link
   "m" #'gog-mail
   "C" #'gog-calendar
   "g" #'revert-buffer)
@@ -307,6 +308,13 @@
   (if (get-text-property (point) 'gog-calendar-event)
       (gog-calendar-browse)
     (gog-mail-browse)))
+
+(defun gog-dashboard-copy-link ()
+  "Copy the link of the thread or event at point to the kill ring."
+  (interactive nil gog-dashboard-mode)
+  (if (get-text-property (point) 'gog-calendar-event)
+      (gog-calendar-copy-link)
+    (gog-mail-copy-link)))
 
 (provide 'gog-dashboard)
 

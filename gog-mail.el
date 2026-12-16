@@ -260,6 +260,7 @@ with non-ASCII characters are kept."
   "-" #'gog-mail-remove-label
   "d" #'gog-mail-trash
   "o" #'gog-mail-browse
+  "W" #'gog-mail-copy-link
   "r" #'gog-mail-reply
   "R" #'gog-mail-reply-all
   "f" #'gog-mail-forward
@@ -341,7 +342,7 @@ A thread that was archived or moved to the trash from Emacs is dimmed."
 (defun gog-mail--subject-cell (thread face)
   "Return the labels and subject of THREAD with FACE."
   (let ((labels (gog-mail--visible-labels thread))
-        (subject (rfc2047-decode-string (gog-mail-thread-subject thread))))
+        (subject (gog--one-line (rfc2047-decode-string (gog-mail-thread-subject thread)))))
     (concat (if (string-empty-p labels)
                 ""
               (propertize (concat labels " ")
@@ -439,7 +440,10 @@ When APPEND is non-nil, read the next page and add its threads."
               (pcase-let ((`(,threads ,errors ,next) (gog-mail--merge results)))
                 (setq gog-mail--threads
                       (if append
-                          (append gog-mail--threads threads)
+                          (seq-uniq (append gog-mail--threads threads)
+                                    (lambda (a b)
+                                      (equal (gog-mail--thread-key a)
+                                             (gog-mail--thread-key b))))
                         threads))
                 (setq gog-mail--errors
                       (append (and append
@@ -674,16 +678,31 @@ ADD and REMOVE are lists of label IDs or names.  Return a vow."
           (message "gog-mail: moved to the trash")))
        #'gog-report))))
 
+(defun gog-mail--thread-url (thread)
+  "Return a vow for the Gmail URL of THREAD."
+  (vow-then (gog-run (gog-mail-thread-account thread)
+                    "gmail" "url" (gog-mail-thread-id thread))
+            (lambda (json)
+              (let ((url (alist-get 'url (car (alist-get 'urls json)))))
+                (if (and (stringp url) (not (string-blank-p url)))
+                    url
+                  (signal 'gog-error '("The thread has no link" nil missing-link)))))))
+
 (defun gog-mail-browse ()
   "Open the thread at point in Gmail in a web browser."
   (interactive nil gog-mail-search-mode gog-mail-show-mode)
-  (let ((thread (gog-mail--current-thread)))
-    (vow-catch
-     (vow-then (gog-run (gog-mail-thread-account thread)
-                        "gmail" "url" (gog-mail-thread-id thread))
-               (lambda (json)
-                 (browse-url (alist-get 'url (car (alist-get 'urls json))))))
-     #'gog-report)))
+  (vow-catch (vow-then (gog-mail--thread-url (gog-mail--current-thread))
+                       #'browse-url)
+             #'gog-report))
+
+(defun gog-mail-copy-link ()
+  "Copy the Gmail URL of the thread at point to the kill ring."
+  (interactive nil gog-mail-search-mode gog-mail-show-mode)
+  (vow-catch (vow-then (gog-mail--thread-url (gog-mail--current-thread))
+                       (lambda (url)
+                         (kill-new url)
+                         (message "gog-mail: copied thread link")))
+             #'gog-report))
 
 
 ;;; Thread buffer
@@ -745,6 +764,7 @@ The initial value comes from `gog-mail-prefer-html'.")
   "-" #'gog-mail-remove-label
   "d" #'gog-mail-trash
   "o" #'gog-mail-browse
+  "W" #'gog-mail-copy-link
   "w" #'gog-mail-show-save-part
   "i" #'gog-mail-show-load-images
   "H" #'gog-mail-show-toggle-html
@@ -822,6 +842,7 @@ RAW is a unibyte string, possibly with CRLF line ends."
   "Return non-nil if the leaf MIME PART is an attachment."
   (or (equal (car (mm-handle-disposition part)) "attachment")
       (mail-content-type-get (mm-handle-disposition part) 'filename)
+      (mail-content-type-get (mm-handle-type part) 'name)
       (not (string-prefix-p "text/" (mm-handle-media-type part)))))
 
 (defun gog-mail-body-parts (handle)
@@ -942,9 +963,13 @@ is hidden when any of its symbols is in `buffer-invisibility-spec'."
 (defun gog-mail--header (headers name)
   "Return the decoded value of the header NAME in HEADERS, or nil."
   (when-let* ((header (seq-find (lambda (header)
-                                  (string-equal-ignore-case (alist-get 'name header) name))
+                                  (when-let* ((key (alist-get 'name header))
+                                              ((stringp key)))
+                                    (string-equal-ignore-case key name)))
                                 headers)))
-    (rfc2047-decode-string (alist-get 'value header))))
+    (when-let* ((value (alist-get 'value header))
+                ((stringp value)))
+      (gog--one-line (rfc2047-decode-string value)))))
 
 (defun gog-mail--fold-symbol (index)
   "Return the invisibility symbol of the body of the message at INDEX."
@@ -963,7 +988,7 @@ is hidden when any of its symbols is in `buffer-invisibility-spec'."
   "Insert a button that saves the attachment PART."
   (let ((size (length (mm-get-part part))))
     (insert-text-button (format "[%s  %s, %s]"
-                                (gog-mail--part-filename part)
+                                (gog--one-line (gog-mail--part-filename part))
                                 (mm-handle-media-type part)
                                 (file-size-human-readable size nil " " "B"))
                         'face 'gog-mail-button
@@ -1573,9 +1598,10 @@ message, whose attachments are kept."
                              30))
          (labels (mapcar (lambda (account) (cons (gog-account-label account) account))
                          accounts)))
-    (if (cdr labels)
-        (cdr (assoc (completing-read "Account: " labels nil t) labels))
-      (cdar labels))))
+    (cond ((null labels) (user-error "No gog accounts configured"))
+          ((cdr labels)
+           (cdr (assoc (completing-read "Account: " labels nil t) labels)))
+          (t (cdar labels)))))
 
 (defun gog-mail-compose (account)
   "Write a new message from ACCOUNT and save it as a draft."
@@ -1658,27 +1684,30 @@ When CLOSE is non-nil, kill the buffer after saving."
             (apply #'gog-run (plist-get draft :account)
                    (gog-mail-draft-arguments draft to cc bcc subject file))))))
       (lambda (json)
-        (when (buffer-live-p buffer)
-          (with-current-buffer buffer
-            (when gog-mail-draft-mode
-              (setq gog-mail--draft
-                    (plist-put (plist-put gog-mail--draft :saved (current-time))
-                               :draft-id (or (alist-get 'draftId json)
-                                             (plist-get gog-mail--draft :draft-id))))
-              (setq gog-mail--saving-draft nil)
-              (force-mode-line-update)
-              (when (= tick (buffer-chars-modified-tick))
-                (set-buffer-modified-p nil)
-                (when close
-                  (kill-buffer))))))
-        (message "gog-mail: saved draft %s in %s"
-                 (or (alist-get 'draftId json) "")
-                 (gog-account-label (plist-get draft :account)))))
+        (let ((id (or (alist-get 'draftId json)
+                      (and json (plist-get draft :draft-id)))))
+          (unless (and (stringp id) (not (string-blank-p id)))
+            (signal 'gog-error '("Draft save could not be confirmed (no draft ID)"
+                                 nil missing-draft-id)))
+          (when (buffer-live-p buffer)
+            (with-current-buffer buffer
+              (when (and gog-mail-draft-mode (eq draft gog-mail--draft))
+                (setq gog-mail--draft
+                      (plist-put (plist-put gog-mail--draft :saved (current-time)) :draft-id id))
+                (setq gog-mail--saving-draft nil)
+                (force-mode-line-update)
+                (when (= tick (buffer-chars-modified-tick))
+                  (set-buffer-modified-p nil)
+                  (when close
+                    (kill-buffer))))))
+          (message "gog-mail: saved draft %s in %s" id
+                   (gog-account-label (plist-get draft :account))))))
      (lambda (reason)
        (when (buffer-live-p buffer)
          (with-current-buffer buffer
-           (setq gog-mail--saving-draft nil)
-           (force-mode-line-update)))
+           (when (and gog-mail-draft-mode (eq draft gog-mail--draft))
+             (setq gog-mail--saving-draft nil)
+             (force-mode-line-update))))
        (gog-report reason)))))
 
 (defun gog-mail-discard-draft ()
