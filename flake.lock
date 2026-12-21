@@ -43,11 +43,11 @@
         "treefmt-nix": "treefmt-nix"
       },
       "locked": {
-        "lastModified": 1797228515,
-        "narHash": "sha256-SP4lzjdfCU8gKRHF0v2brYgLtSFrOLVjQd0cWA/M3SE=",
+        "lastModified": 1797808268,
+        "narHash": "sha256-NZ7ZRfjPCgFneWhXreNr0v5xYV7Xt2/JRgH67M6AGdw=",
         "owner": "conao3",
         "repo": "keg.el",
-        "rev": "b9ef8e6c548d4206b50d866046fe6205f96897e5",
+        "rev": "c73fd457a74a6d9134e50ab1f9c9deae8e71d898",
         "type": "github"
       },
       "original": {
@@ -120,11 +120,11 @@
     },
     "nixpkgs_3": {
       "locked": {
-        "lastModified": 1797024251,
-        "narHash": "sha256-9VCZAHS3oQT7vzDKhjNkBHUmtvBx/83xRaDsR0+qYyc=",
+        "lastModified": 1797493581,
+        "narHash": "sha256-HMxPvn+E8xe2pPmMSAfY5wTMsLiTMo8adcwFCTZ0T9A=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "5845f98838c97f955775009bea141c8e442b692c",
+        "rev": "1e69be93f90631933f1b6cb823bc985c152d2575",
         "type": "github"
       },
       "original": {
@@ -198,11 +198,11 @@
     "vow": {
       "flake": false,
       "locked": {
-        "lastModified": 1796932096,
-        "narHash": "sha256-ITYcUBQ0NxpWAy5WfNTlUf8eULShMbOGrkmZyAT2yOE=",
+        "lastModified": 1797395558,
+        "narHash": "sha256-gSQunMNpexPfx549Q3KONj5nInJm0yLFUF/suHitWKw=",
         "owner": "conao3",
         "repo": "vow.el",
-        "rev": "104c308c539a7d09f752ea62377fa3cfa206ca85",
+        "rev": "82b8e2a3975fc4f51d7142fa72aeaecc3ba61c0e",
         "type": "github"
       },
       "original": {
