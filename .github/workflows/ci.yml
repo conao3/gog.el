@@ -29,8 +29,23 @@ jobs:
           version: ${{ matrix.emacs_version }}
       - name: Install keg
         run: |
-          git clone --depth 1 https://github.com/conao3/keg.el.git "$HOME/.keg"
+          git init "$HOME/.keg"
+          git -C "$HOME/.keg" fetch --depth 1 https://github.com/conao3/keg.el.git c73fd457a74a6d9134e50ab1f9c9deae8e71d898
+          git -C "$HOME/.keg" checkout FETCH_HEAD
           echo "$HOME/.keg/bin" >> "$GITHUB_PATH"
 
-      - name: Run checks
-        run: make check
+      - name: Run lint and tests
+        run: make lint test
+
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.1
+      - name: Run checks with elsmith and real gog CLI
+        run: nix develop --command make check
+      - name: Build package and check flake
+        run: |
+          nix fmt -- --ci
+          nix build --no-link
+          nix flake check

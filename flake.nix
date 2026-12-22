@@ -4,8 +4,26 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";
-    treefmt-nix.url = "github:numtide/treefmt-nix";
-    keg.url = "github:conao3/keg.el";
+    treefmt-nix = {
+      url = "github:numtide/treefmt-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    keg = {
+      url = "github:conao3/keg.el";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        flake-parts.follows = "flake-parts";
+        treefmt-nix.follows = "treefmt-nix";
+      };
+    };
+    elsmith = {
+      url = "github:conao3/rust-elsmith";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        flake-parts.follows = "flake-parts";
+        treefmt-nix.follows = "treefmt-nix";
+      };
+    };
     vow = {
       url = "github:conao3/vow.el";
       flake = false;
@@ -26,21 +44,28 @@
         { pkgs, system, ... }:
         let
           emacs = pkgs.emacs31;
-          withoutTests =
+          elispSrc =
             src:
             pkgs.lib.cleanSourceWith {
               inherit src;
-              filter = path: _: baseNameOf path != "test";
+              filter =
+                path: type:
+                let
+                  name = baseNameOf path;
+                in
+                type != "directory"
+                && !pkgs.lib.hasPrefix "." name
+                && (pkgs.lib.hasSuffix ".el" name || name == "LICENSE");
             };
           vow = emacs.pkgs.trivialBuild {
             pname = "vow";
             version = "0.1.0";
-            src = withoutTests inputs.vow;
+            src = elispSrc inputs.vow;
           };
           pkg = emacs.pkgs.trivialBuild {
             pname = "gog";
             version = "0.0.1";
-            src = withoutTests ./.;
+            src = elispSrc ./.;
             packageRequires = [ vow ];
           };
           emacsWithPackage = emacs.pkgs.withPackages (_: [ pkg ]);
@@ -48,14 +73,17 @@
         {
           packages.default = pkgs.writeShellApplication {
             name = "gog";
-            text = ''exec ${emacsWithPackage}/bin/emacs -Q --eval "(require 'gog-mail)" "$@"'';
+            text = ''exec ${emacsWithPackage}/bin/emacs -Q --eval "(require 'gog)" "$@"'';
           };
 
           devShells.default = pkgs.mkShell {
             packages = [
               emacs
+              pkgs.gogcli
               pkgs.gnumake
+              pkgs.jq
               inputs.keg.packages.${system}.default
+              inputs.elsmith.packages.${system}.default
             ];
           };
 

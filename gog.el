@@ -477,6 +477,27 @@ The hint names \"?\" when MAP binds it to `describe-mode'."
                            gog-calendar--calendars)))))
 
 
+;;; Public entry points
+
+(autoload 'gog-mail "gog-mail"
+  "Search the Gmail threads of every account for QUERY and list them." t)
+(autoload 'gog-mail-compose "gog-mail"
+  "Write a new message from ACCOUNT and save it as a draft." t)
+(autoload 'gog-mail-bookmark-jump "gog-mail"
+  "Rerun the search of BOOKMARK.")
+(autoload 'gog-mail-show-bookmark-jump "gog-mail"
+  "Open the thread of BOOKMARK.")
+(autoload 'gog-calendar "gog-calendar"
+  "List the events of every calendar of every account." t)
+(autoload 'gog-calendar-create-event "gog-calendar"
+  "Create an event SUMMARY of ACCOUNT from START to END." t)
+(autoload 'gog-calendar-bookmark-jump "gog-calendar"
+  "Open the calendar on this week.")
+(autoload 'gog-dashboard "gog-dashboard"
+  "Show the unread threads and the events of today and tomorrow." t)
+(autoload 'gog-dashboard-bookmark-jump "gog-dashboard"
+  "Open the dashboard.")
+
 (provide 'gog)
 
 ;;; gog.el ends here

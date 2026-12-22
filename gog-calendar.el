@@ -223,7 +223,7 @@ The week starts on `calendar-week-start-day'."
     (gog-calendar--add-days day (- (mod (- weekday calendar-week-start-day) 7)))))
 
 (defun gog-calendar-load-calendars (account)
-  "Return a vow that reads the calendars of ACCOUNT into `gog-calendar--calendars'."
+  "Read the calendars of ACCOUNT into `gog-calendar--calendars' as a vow."
   (if (assoc account gog-calendar--calendars)
       (vow-resolved (alist-get account gog-calendar--calendars nil nil #'equal))
     (vow-then (gog-run-read account "calendar" "calendars")
@@ -764,11 +764,12 @@ For timed events, pass `--timezone' when TIMEZONE is given alone, or
               (t (cdar labels))))))
 
 (defun gog-calendar--after-change (message &optional event)
-  "Return a function that reports MESSAGE and notifies event listeners of EVENT."
+  "Return a callback that logs MESSAGE and runs change hooks for EVENT."
   (lambda (_)
     (message "gog-calendar: %s" message)
     (run-hook-with-args 'gog-calendar-event-change-functions event)))
 
+;;;###autoload
 (defun gog-calendar-create-event (account summary start end all-day location)
   "Create an event SUMMARY of ACCOUNT from START to END.
 When ALL-DAY is non-nil, the event lasts whole days.  LOCATION may be

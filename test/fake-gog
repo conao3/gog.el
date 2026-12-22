@@ -68,6 +68,10 @@ case "$1 $2 $3" in
     ;;
   "gmail labels list") cat "$here/fixtures/labels.json" ;;
   "gmail labels modify" | "gmail archive "* | "gmail trash "*)
+    if [ -f "$dir/mutate-exit-1" ]; then
+      echo 'Backend write error' >&2
+      exit 1
+    fi
     if [ -f "$dir/mutate-exit-3" ]; then
       exit 3
     fi
@@ -148,6 +152,10 @@ case "$1 $2 $3" in
   "calendar events "*) cat "$here/fixtures/events.json" ;;
   "calendar calendars "*) echo '{"calendars":[{"id":"you@example.com","summary":"Personal"},{"id":"holidays@example.com","summary":"Holidays"}]}' ;;
   "calendar create "* | "calendar update "* | "calendar delete "* | "calendar respond "*)
+    if [ -f "$dir/mutate-exit-1" ]; then
+      echo 'Backend write error' >&2
+      exit 1
+    fi
     if [ -f "$dir/mutate-exit-3" ]; then
       exit 3
     fi

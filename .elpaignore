@@ -1,2 +1,13 @@
-test
+.claude-dev
+.dir-locals.el
+.github
+.gitignore
+.keg
+AGENTS.md
+Keg
+Makefile
+docs
+flake.lock
+flake.nix
 images
+test

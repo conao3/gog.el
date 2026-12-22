@@ -1969,6 +1969,7 @@ message, whose attachments are kept."
            (cdr (assoc (completing-read "Account: " labels nil t) labels)))
           (t (cdar labels)))))
 
+;;;###autoload
 (defun gog-mail-compose (account)
   "Write a new message from ACCOUNT and save it as a draft."
   (interactive
