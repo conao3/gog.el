@@ -523,12 +523,12 @@ Show `gog-calendar-days' days from the week of DATE, a Lisp time, or today."
   (goto-char (point-min)))
 
 (defun gog-calendar-forward ()
-  "Show the next week."
+  "Show the next `gog-calendar-days' days."
   (interactive nil gog-calendar-mode)
   (gog-calendar--move gog-calendar-days))
 
 (defun gog-calendar-backward ()
-  "Show the previous week."
+  "Show the previous `gog-calendar-days' days."
   (interactive nil gog-calendar-mode)
   (gog-calendar--move (- gog-calendar-days)))
 

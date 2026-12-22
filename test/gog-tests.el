@@ -1886,4 +1886,22 @@
                 (nreverse failures)))
             nil)))
 
+
+(cort-deftest gog/readme-documents-all-defcustoms
+  '((:equal (let* ((root (expand-file-name ".." gog-tests--directory))
+                   (readme (with-temp-buffer
+                             (insert-file-contents (expand-file-name "README.org" root))
+                             (buffer-string)))
+                   (missing nil))
+              (dolist (file '("gog.el" "gog-mail.el" "gog-calendar.el" "gog-dashboard.el"))
+                (with-temp-buffer
+                  (insert-file-contents (expand-file-name file root))
+                  (goto-char (point-min))
+                  (while (re-search-forward "^(defcustom \\([^ \t\n]+\\)" nil t)
+                    (let ((sym (match-string 1)))
+                      (unless (string-search (format "=%s=" sym) readme)
+                        (push sym missing))))))
+              (nreverse missing))
+            nil)))
+
 ;;; gog-tests.el ends here

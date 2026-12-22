@@ -1,37 +1,58 @@
 # AGENTS.md
 
-`gog.el` is an Emacs Lisp package that reads, organizes and drafts Gmail messages and Google Calendar events of several Google accounts through the gog CLI (https://github.com/openclaw/gogcli).
+`gog.el` is an Emacs Lisp package that reads, organizes and drafts Gmail messages and Google Calendar events of several Google accounts through the `gog` CLI (https://github.com/openclaw/gogcli, v0.48 or later).
 
 ## Layout
 
-- `gog.el`: running gog (`gog-run`, `gog-run-all`), the account list, aliases and error messages.
-- `gog-mail.el`: the search buffer (`gog-mail-search-mode`), the thread buffer (`gog-mail-show-mode`), the thread actions and the draft buffer (`gog-mail-draft-mode` on `message-mode`).
-- `gog-calendar.el`: the calendar buffer (`gog-calendar-mode`) and the event actions.
-- `gog-dashboard.el`: the dashboard (`gog-dashboard-mode`), which reuses the thread and event lines and actions.
-- `test/gog-tests.el`: tests written with cort. The test file does not provide a feature, as MELPA requires.
-- `test/fake-gog`: a stand-in for gog that returns the JSON in `test/fixtures` and records its arguments under `GOG_FAKE_DIR`. Fixtures follow the shape of gog v0.48.1 output and hold only placeholder data (`you@example.com`, `example.org`).
-- `Keg`: package recipe and development dependencies for keg.
-- `Makefile`: the deps (vow from GitHub), build, lint, test, and check targets.
-- `flake.nix`: the development shell (Emacs, GNU Make, keg), `nix run` (Emacs with the package and vow loaded), and `nix fmt`.
-- `.github/workflows/ci.yml`: runs `make check` on every Emacs version in the matrix.
+- `gog.el`: running `gog` (`gog-run`, `gog-run-read`, `gog-run-all`), FIFO concurrency bounding (`gog-process-max`), timeouts (`gog-process-timeout`), account discovery, alias/label/calendar cache reset (`gog-clear-caches`), error parsing, URL validation, and public `autoload` declarations.
+- `gog-mail.el`: the search buffer (`gog-mail-search-mode`), the thread buffer (`gog-mail-show-mode`, `gog-mail-message` structs), thread mutations, and the draft buffer (`gog-mail-draft-mode` on `message-mode`).
+- `gog-calendar.el`: the calendar buffer (`gog-calendar-mode`), event details (`*gog-event*`), IANA timezone preservation (`gog-calendar-timezone`), and event mutations.
+- `gog-dashboard.el`: the dashboard (`gog-dashboard-mode`), combining matching mail threads and upcoming events with live cross-buffer synchronization.
+- `test/gog-tests.el`: deterministic `cort` regression and CLI contract tests (`gog/cli-help-contract`). The test file does not provide a feature, as MELPA requires.
+- `test/fake-gog`: a stand-in for `gog` that returns canned JSON from `test/fixtures`, simulates error/concurrency conditions, and records arguments under `GOG_FAKE_DIR`. Fixtures follow `gog` v0.48+ JSON output and hold only placeholder data (`you@example.com`, `example.org`).
+- `Keg`, `Makefile`, `flake.nix`, `.github/workflows/ci.yml`: build, `keg lint`, `cort` tests, `elsmith` minimum-Emacs (`31.1`) `version-check`, and Nix flake verification.
 
 ## Verification
 
-Run the checks inside the development shell:
+Run all static, unit, and contract checks inside the Nix development shell:
 
 ```sh
 nix develop --command make check
+nix build --no-link
+nix flake check
+nix fmt -- --ci
 ```
 
-`make check` runs `keg lint` and the cort tests. CI runs the same target. Changes to what the buffers show are also checked in a GUI Emacs against real accounts authorized in gog.
+`make check` runs `keg lint`, deterministic `cort` tests (without fixed sleep delays), `gog --help` subcommand/flag contract checks against `gogcli`, and `elsmith` `version-check`.
+
+For GUI verification, launch Emacs on an isolated headless desktop (such as `sellaite`) with placeholder data (`GOG_GUI_DEMO=1` or `test/fake-gog`) first so personal data never enters screenshots, and verify real-account behavior last using self-addressed test threads and immediately deleted drafts/events (never invoke `calendar respond` on real organizer invites).
+
+## Feature Map and View State Transitions
+
+| Screen | Entry point | Key actions | States |
+| :--- | :--- | :--- | :--- |
+| Search (`*gog-mail: QUERY*`) | `M-x gog-mail`, `gog-mail-bookmark-jump` | `RET` open, `n`/`p` move (stops before footer), `a` archive, `d` trash, `u` unread, `*` star, `+`/`-` labels, `>` next page, `S` $O(N \log N)$ sort, `g`/`C-u g` reload | `loading` (`:searching`), `empty` (`No threads match QUERY.`), `success`, `partial error` (per-account error footer), `error` (`:error`), `cancelled` |
+| Thread (`*gog-thread: ...*`) | `RET` in list, `gog-mail-show-bookmark-jump` | `TAB` fold, `M-n`/`M-p` sibling thread (skips archived/trashed, syncs parent point), `H` HTML toggle, `i` load remote images, `w` save attachment, `r`/`R`/`f` draft, `g`/`C-u g` reload | `loading` (`:loading`), `success`, `partial error` (per-message raw decode failure or read-only `UNREAD` removal failure isolated), `error`, `cancelled` |
+| Draft (`*gog-draft: ...*`) | `M-x gog-mail-compose`, `r`, `R`, `f`, `c` | `C-c C-c`/`C-c C-s` save and close, `C-x C-s`/`C-c C-d` save and continue, `C-c C-k` discard | `clean`, `modified` (kill-buffer / kill-emacs prompt), `saving` (`gog-mail--saving-draft` blocks concurrent save and prompts on kill), `saved` (`:draft-id` assigned) |
+| Calendar (`*gog-calendar*`) & Event (`*gog-event*`) | `M-x gog-calendar`, `gog-calendar-bookmark-jump` | `n`/`p` move, `f`/`b` shift by `gog-calendar-days`, `.` today, `j` date, `RET` details (`Link` button), `c` create, `e` partial update, `d` delete, `R` respond, `g`/`C-u g` reload | `loading` (`:loading`), `empty` (`No events`), `success`, `partial error`, `error` (`:error`), `cancelled` |
+| Dashboard (`*gog-dashboard*`) | `M-x gog-dashboard`, `gog-dashboard-bookmark-jump` | Thread actions on mail lines, `RET`/`d`/`o`/`W` on event lines, `m` mail search, `C` calendar, `g`/`C-u g` reload | `loading` (`:loading`), `empty` (`No threads match QUERY.` / `No events`), `success`, `partial error`, `error` (`:error`), `cancelled` |
 
 ## Conventions
 
-- Prefix every symbol with `gog-`; private symbols use `gog--` (`gog-mail--`, `gog-calendar--`, `gog-dashboard--` in the other files).
-- A thread line carries the `gog-mail-thread` text property and an event line the `gog-calendar-event` property, so the actions work in every buffer that shows them. After a thread changes, `gog-mail-thread-change-functions` lets other buffers redraw; after an event changes, the buffer is reread with its `revert-buffer-function`.
-- Every request runs gog with `--json --no-input` through `gog-run`. Parse stdout as JSON; on failure, gog writes the JSON error to stdout and a text message to stderr, and `gog-run` takes the first stderr line as the message and the exit code from the process.
-- Asynchronous calls use vow. Commands start the work and return; results are drawn when the vow settles, and failures go to `gog-report`.
-- Put a Gmail query after `--`, so a query that starts with `-` is not read as an option. Pass message bodies through a private temporary file (`gog-with-text-file`).
-- The package does not send mail. Replies and new messages are saved as Gmail drafts.
-- Keep the lower bound of `Package-Requires` in the CI matrix. The lower bound is the latest stable Emacs release at the time the package is created.
-- When a workflow or a `uses:` line changes, run `gh actions-lock` and commit `.github/workflows/actions.lock` together with the workflow.
+- Prefix public symbols with `gog-` and private symbols with `gog--` (`gog-mail--`, `gog-calendar--`, `gog-dashboard--`). Keep docstring first lines within 74 characters in imperative mood.
+- Every CLI call passes `--gmail-no-send --json --no-input` via `gog--arguments`. `gog--process` enforces `gog-process-max` with a FIFO queue; timeouts start only when a process actually spawns.
+- Exit code `3` means empty results ONLY for read-only commands routed through `gog-run-read` / `gog-run-all` (`auth list`, `auth alias list`, `gmail search`, `gmail labels list`, `gmail thread get`, `gmail url`, `calendar calendars`, `calendar events`). Mutating commands use `gog-run`, which treats exit code `3` as a `gog-error` so UI state never advances on a failed write.
+- View loads bind `gog--load` via `gog--begin-load`; killing a buffer, changing major mode, or starting a newer reload cancels both running processes and queued jobs (`vow-buffer-killed`) and discards stale completions via `gog--current-load-p`.
+- `gog-mail-thread-change-functions` synchronizes thread labels and archived/trashed state across search, thread, and dashboard buffers; `gog-calendar-event-change-functions` reloads all live calendar and dashboard buffers after event mutations.
+- When a workflow or `uses:` reference changes, update `.github/workflows/actions.lock` together with the workflow.
+
+## Security Boundaries
+
+| Boundary | Mechanism | Regression tests |
+| :--- | :--- | :--- |
+| No mail sending | Every CLI invocation prepends `--gmail-no-send`; `gog-mail-draft-mode` binds `message-send-mail-function`, `send-mail-function`, and `message-send-hook` to `gog-mail--forbid-send` (`user-error`) and remaps send keys to `gog-mail-save-draft`. | `gog/arguments`, `gog-mail/draft-forbid-send` |
+| Cleared recipients on draft update | `gog-mail-draft-arguments` always passes explicit `--to`, `--cc`, and `--bcc` (including empty strings) on `gmail drafts update` so removed recipients do not persist server-side. | `gog-mail/draft-arguments`, `gog-mail/draft-update-clears-cc-bcc` |
+| Private temporary files | `gog-with-text-file` wraps temporary file creation in `(with-file-modes #o600 ...)` and deletes the file in `unwind-protect`. | `gog/temporary-file-on-error`, `gog/temp-file-modes-and-cancellable-wait` |
+| Remote HTML tracking protection | HTML rendering binds `untrusted-content` to `t` and `shr-blocked-images` to `"."` until the user explicitly invokes `gog-mail-show-load-images` (`i`) in that thread. | `gog-mail/reply-and-remote-images` |
+| External URL & text sanitization | `gog--validate-url` permits only `http://` and `https://` URLs before `browse-url`; `gog--one-line` strips Unicode BiDi overrides and C0/C1/DEL control characters from untrusted headers and filenames. | `gog/url-scheme-and-sanitization`, `gog/search-bounds-event-link-and-cjk-width` |
+| Option-injection separation | `gmail search` places `--` before the user query so leading `-` terms (`-in:inbox`) are never parsed as CLI flags. | `gog-mail/search-arguments` |

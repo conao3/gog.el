@@ -8,7 +8,7 @@
 
 #+html: <p align="center"><a href="https://github.com/conao3/gog.el/actions/workflows/ci.yml"><img src="https://github.com/conao3/gog.el/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/gog.el" alt="License: GPL-3.0"></a> <a href="gog.el"><img src="https://img.shields.io/badge/Emacs-31.1%2B-7F5AB6" alt="Emacs 31.1+"></a> <a href="https://elispore.conao3.com/?q=repo:conao3/gog.el"><img src="https://img.shields.io/badge/elispore-gog.el-c96442" alt="elispore"></a> <a href="https://github.com/conao3/gog.el/stargazers"><img src="https://img.shields.io/github/stars/conao3/gog.el?style=flat" alt="GitHub stars"></a></p>
 
-#+html: <p align="center"><a href="#install">Install</a> | <a href="#usage">Usage</a> | <a href="#dashboard">Dashboard</a> | <a href="#customize">Customize</a> | <a href="#contribution">Contribution</a> | <a href="#license">License</a></p>
+#+html: <p align="center"><a href="#description">Description</a> | <a href="#install">Install</a> | <a href="#usage">Usage</a> | <a href="#customize">Customize</a> | <a href="#contribution">Contribution</a> | <a href="#license">License</a></p>
 
 #+html: <h1>gog.el</h1>
 
@@ -25,13 +25,13 @@ lists the inbox threads of every account in one buffer, newest first:
 
 =RET= opens a thread.  Messages are rendered with the MIME code of Gnus (HTML through shr), and attachments can be saved.
 
-=M-x gog-calendar= lists a week of events of every calendar, and =M-x gog-dashboard= shows the unread threads with the events of today and tomorrow.
+=M-x gog-calendar= lists =gog-calendar-days= days of events of every calendar, and =M-x gog-dashboard= shows the unread threads with the events of today and tomorrow.
 
 [[file:images/dashboard.png]]
 
 The screenshots show placeholder data in =emacs -Q= with the =modus-operandi= theme.
 
-gog.el never sends mail: replies and new messages are saved as Gmail drafts.
+gog.el never sends mail: replies and new messages are saved as Gmail drafts, and every CLI invocation passes =--gmail-no-send=.
 
 * Install
 gog.el needs Emacs 31.1, [[https://github.com/conao3/vow.el][vow]] and gog 0.48 or later with authorized accounts:
@@ -49,94 +49,98 @@ Install vow first, then gog.el:
 
   (leaf gog
     :vc (:url "https://github.com/conao3/gog.el")
-    :commands gog-mail gog-calendar gog-dashboard)
+    :commands gog-mail gog-mail-compose gog-calendar gog-calendar-create-event gog-dashboard)
 #+end_src
 
 * Usage
 Every buffer lists its keys with =?= (=describe-mode=), and shows a short hint for it.
 
 ** Search buffer
-=M-x gog-mail= reads a Gmail query (or a name from =gog-mail-saved-searches=) and searches every account.  Bold threads are unread, =★= marks starred threads, and threads archived or trashed from Emacs are dimmed.  The line after the last thread says whether the search is still running, found nothing, or has more pages.
+=M-x gog-mail= reads a Gmail query (or a name from =gog-mail-saved-searches=) and searches every account.  Bold threads are unread, =*= marks starred threads, and threads archived or trashed from Emacs are dimmed.  The line after the last thread says whether the search is still running, found nothing, or has more pages.
 
-| Key             | Command                       |
-|-----------------+-------------------------------|
-| =RET= / =SPC=   | Open the thread               |
-| =a=             | Archive                       |
-| =u=             | Toggle read and unread        |
-| =*=             | Toggle the star               |
-| =+= / =-=       | Add or remove a label         |
-| =d=             | Move to the trash             |
-| =o=             | Open in Gmail in a browser    |
-| =W=             | Copy the Gmail thread link    |
-| =>=             | Read the next page            |
-| =r= / =R=       | Reply or reply to all         |
-| =f=             | Forward                       |
-| =c=             | New message                   |
-| =s=             | New search                    |
-| =g=             | Search again                  |
-| =S=             | Sort by the column at point   |
-| =q=             | Quit                          |
+| Key           | Command                                             |
+|---------------+-----------------------------------------------------|
+| =RET= / =SPC= | Open the thread                                     |
+| =n= / =p=     | Next or previous thread                             |
+| =a=           | Archive                                             |
+| =u=           | Toggle read and unread                              |
+| =*=           | Toggle the star                                     |
+| =+= / =-=     | Add or remove a label                               |
+| =d=           | Move to the trash                                   |
+| =o=           | Open in Gmail in a browser                          |
+| =W=           | Copy the Gmail thread link                          |
+| =>=           | Read the next page                                  |
+| =r= / =R=     | Reply or reply to all                               |
+| =f=           | Forward                                             |
+| =c= / =C-u c= | New message (with =C-u=, choose the account)        |
+| =s=           | New search                                          |
+| =g= / =C-u g= | Search again (with =C-u=, clear cached metadata)    |
+| =S=           | Sort by the column at point                         |
+| =q=           | Quit                                                |
 
 ** Thread buffer
 [[file:images/thread.png]]
 
 Each message starts with a heading line (sender and date).  Read messages are folded to the heading and a snippet; the last message and unread messages are open.  Quoted lines are colored by depth, and long quotes are folded behind a button.  Remote images in HTML parts are not loaded until =i= is pressed.
 
-| Key                   | Command                                          |
-|-----------------------+--------------------------------------------------|
-| =SPC= / =DEL=         | Scroll; at the end, open the next message or thread |
-| =n= / =p=             | Next or previous message                         |
-| =TAB=                 | Fold or unfold the message, or press the button  |
-| =M-n= / =M-p=         | Next or previous thread of the list              |
-| =i=                   | Load remote images                               |
-| =H=                   | Switch between plain text and HTML               |
-| =w=                   | Save the attachment at point (or press =RET= on it) |
-| =a u * + - d o W=     | Same as in the search buffer                     |
-| =r= / =R= / =f= / =c= | Same as in the search buffer                     |
-| =g=                   | Read the thread again                            |
-| =q=                   | Close the thread                                 |
+| Key                         | Command                                              |
+|-----------------------------+------------------------------------------------------|
+| =SPC= / =S-SPC= / =DEL=     | Scroll; at the end, open the next message or thread  |
+| =n= / =p=                   | Next or previous message                             |
+| =TAB= / =<backtab>=         | Fold or unfold the message, or move between buttons  |
+| =M-n= / =M-p=               | Next or previous thread of the list                  |
+| =i=                         | Load remote images                                   |
+| =H=                         | Switch between plain text and HTML                   |
+| =w=                         | Save the attachment at point (or press =RET= on it)  |
+| =a u * + - d o W=           | Same as in the search buffer                         |
+| =r= / =R= / =f= / =c=       | Same as in the search buffer                         |
+| =g= / =C-u g=               | Read the thread again (with =C-u=, refresh caches)   |
+| =q=                         | Close the thread                                     |
 
 ** Drafts
 [[file:images/draft.png]]
 
-=r= (reply), =R= (reply to all), =f= (forward) and =c= (new message) open a =message-mode= buffer.  The header line shows the account and whether the draft is saved.
+=r= (reply), =R= (reply to all), =f= (forward) and =c= (new message) open a =message-mode= buffer with =gog-mail-draft-mode=.  Sending commands are disabled and remapped to draft saving.  The header line shows the account and whether the draft is saved.
 
-| Key       | Command                                   |
-|-----------+-------------------------------------------|
-| =C-c C-c= | Save as a Gmail draft and close           |
-| =C-x C-s= | Save as a Gmail draft and keep editing    |
-| =C-c C-k= | Discard                                   |
+| Key                     | Command                                |
+|-------------------------+----------------------------------------|
+| =C-c C-c= / =C-c C-s=   | Save as a Gmail draft and close        |
+| =C-x C-s= / =C-c C-d=   | Save as a Gmail draft and keep editing |
+| =C-c C-k=               | Discard                                |
 
-Saving again updates the same draft.  If gog cannot confirm a save, the buffer stays open.  A reply quotes the message with =message-citation-line-format= and keeps the thread; a forward keeps the attachments of the original and puts the text of the buffer above it.  Edit a saved forward in Gmail so its attachments are preserved.
+Saving again updates the same draft.  Closing an unsaved draft asks for confirmation, and if gog cannot confirm a save, the buffer stays open.  A reply quotes the message with =message-citation-line-format= and keeps the thread; a forward keeps the attachments of the original and puts the text of the buffer above it.  Edit a saved forward in Gmail so its attachments are preserved.
 
 ** Calendar
 [[file:images/calendar.png]]
 
 =M-x gog-calendar= shows the events of every calendar of every account for =gog-calendar-days= days, one heading per day.  Today's heading is highlighted, a line marks the current time, and events that have ended are dimmed.
 
-| Key       | Command                                   |
-|-----------+-------------------------------------------|
-| =n= / =p= | Next or previous event                    |
-| =f= / =b= | Next or previous week                     |
-| =.=       | Today                                     |
-| =j=       | Go to a date                              |
-| =RET=     | Show the details of the event             |
-| =c=       | Create an event                           |
-| =e=       | Change the title, time or location        |
-| =d=       | Delete the event                          |
-| =R=       | Answer the invitation                     |
-| =o=       | Open in Google Calendar in a browser      |
-| =W=       | Copy the Google Calendar event link       |
-| =g=       | Read the events again                     |
+| Key           | Command                                            |
+|---------------+----------------------------------------------------|
+| =n= / =p=     | Next or previous event                             |
+| =f= / =b=     | Next or previous =gog-calendar-days= days          |
+| =.=           | Today                                              |
+| =j=           | Go to a date                                       |
+| =RET=         | Show the details of the event                      |
+| =c= / =C-u c= | Create an event (with =C-u=, choose the account)   |
+| =e=           | Change the title, time or location                 |
+| =d=           | Delete the event                                   |
+| =R=           | Answer the invitation                              |
+| =o=           | Open in Google Calendar in a browser               |
+| =W=           | Copy the Google Calendar event link                |
+| =g= / =C-u g= | Read the events again (with =C-u=, refresh caches) |
+| =q=           | Quit                                               |
 
 ** Dashboard
-=M-x gog-dashboard= shows the threads of =gog-dashboard-mail-query= and the events of the next =gog-dashboard-days= days.  =n= and =p= move between threads and events.  On a thread line, the keys of the search buffer work; on an event line, =RET=, =d=, =o= and =W= work as in the calendar.  =m= starts a search and =C= opens the calendar.
+=M-x gog-dashboard= shows the threads of =gog-dashboard-mail-query= and the events of the next =gog-dashboard-days= days.  =n= and =p= move between threads and events, and =C-u g= clears cached aliases, labels and calendars before reloading.  On a thread line, the keys of the search buffer work; on an event line, =RET=, =d=, =o= and =W= work as in the calendar.  =m= starts a search and =C= opens the calendar.
 
 ** Bookmarks
 =C-x r m= in a search, thread, calendar or dashboard buffer makes a bookmark that opens it again.
 
 * Customize
 - =gog-program=: the gog executable (default ="gog"=).
+- =gog-process-timeout=: maximum seconds to wait for a gog command, or =nil= for no limit (default 30).
+- =gog-process-max=: maximum number of concurrent gog child processes (default 6).
 - =gog-accounts=: the accounts to read, as gog aliases or addresses.  When nil, every account in =gog auth list=.
 - =gog-mail-search-max=: threads per account and page (default 50).
 - =gog-mail-saved-searches=: names offered by =gog-mail=.
@@ -145,16 +149,18 @@ Saving again updates the same draft.  If gog cannot confirm a save, the buffer s
 - =gog-mail-cited-lines-max=, =gog-mail-cited-lines-shown=: quotes longer than the first are folded to the second.
 - =gog-mail-hidden-labels=: Gmail label IDs that the lists do not show.
 - =gog-calendar-days=: days in the calendar buffer (default 7).  The week starts on =calendar-week-start-day=.
+- =gog-calendar-max-events=: maximum events read from each account for a date range (default 250).
 - =gog-calendar-default-account=: account of new events.  When nil, ask.
+- =gog-calendar-timezone=: IANA timezone for new timed events, or nil to detect the local timezone.
 - =gog-dashboard-mail-query=, =gog-dashboard-mail-max=, =gog-dashboard-days=: what the dashboard shows.
 
 * Contribution
-Development uses [[https://nixos.org][Nix]] and [[https://github.com/conao3/keg.el][keg]].  The test suite uses =test/fake-gog= and does not contact Google accounts.
+Development uses [[https://nixos.org][Nix]], [[https://github.com/conao3/keg.el][keg]] and [[https://github.com/conao3/rust-elsmith][elsmith]].  The unit test suite uses =test/fake-gog= and does not contact Google accounts.
 
 #+begin_src shell
   nix develop                       # Enter the development shell
-  make check                        # Run lint and test
-  nix run                           # Start Emacs with gog.el loaded
+  make check                        # Run lint, test and version-check
+  nix build                         # Build the Emacs wrapper package
   nix fmt                           # Format the Nix files
 #+end_src
 
