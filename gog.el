@@ -58,8 +58,13 @@
   :type 'string)
 
 (defcustom gog-process-timeout 30
-  "Maximum time in seconds to wait for a gog command."
-  :type 'number)
+  "Maximum time in seconds to wait for a gog command, or nil for no limit."
+  :type '(choice (const :tag "No timeout" nil)
+                 (number :tag "Seconds")))
+
+(defcustom gog-process-max 6
+  "Maximum number of gog processes that may run at once."
+  :type 'natnum)
 
 (defcustom gog-accounts nil
   "Accounts that the commands read, as gog aliases or email addresses.
@@ -177,25 +182,48 @@ The data is (MESSAGE CODE CLASS)."
   (and (buffer-live-p buffer)
        (eq load (buffer-local-value 'gog--load buffer))))
 
+(defvar gog--process-running 0
+  "Number of gog child processes currently running.")
+
+(defvar gog--process-queue nil
+  "FIFO list of pending zero-argument functions waiting for a process slot.")
+
+(defun gog--drain-process-queue ()
+  "Start queued gog jobs while slots below `gog-process-max' are free."
+  (let ((limit (max 1 (or gog-process-max 1))))
+    (while (and gog--process-queue (< gog--process-running limit))
+      (let ((job (pop gog--process-queue)))
+        (funcall job)))))
+
 (defun gog--process (command)
   "Run COMMAND and return a vow for its standard output."
   (vow-new
    (lambda (resolve reject)
-     (let ((stdout (generate-new-buffer " *gog stdout*"))
-           (stderr (generate-new-buffer " *gog stderr*"))
-           (timeout gog-process-timeout)
+     (let ((timeout gog-process-timeout)
            (load gog--process-load)
-           process errors timer cancel done)
+           (dir default-directory)
+           stdout stderr process errors timer cancel job started done)
        (cl-labels
            ((cleanup ()
-              (setq done t)
-              (when load (setcdr load (delq cancel (cdr load))))
-              (when timer (cancel-timer timer))
-              (dolist (child (list process errors))
-                (when (and child (process-live-p child))
-                  (delete-process child)))
-              (kill-buffer stdout)
-              (kill-buffer stderr))
+              (unless done
+                (setq done t)
+                (when job
+                  (setq gog--process-queue (delq job gog--process-queue)))
+                (when load
+                  (setcdr load (delq cancel (cdr load))))
+                (when timer
+                  (cancel-timer timer))
+                (dolist (child (list process errors))
+                  (when (and child (process-live-p child))
+                    (delete-process child)))
+                (when (and stdout (buffer-live-p stdout))
+                  (kill-buffer stdout))
+                (when (and stderr (buffer-live-p stderr))
+                  (kill-buffer stderr))
+                (when started
+                  (setq started nil)
+                  (setq gog--process-running (max 0 (1- gog--process-running)))
+                  (gog--drain-process-queue))))
             (finish (&rest _)
               (when (and process (not done)
                          (not (process-live-p process))
@@ -214,28 +242,46 @@ The data is (MESSAGE CODE CLASS)."
                 (cleanup)
                 (funcall reject
                          (list 'gog-error (format "gog timed out after %s seconds" timeout)
-                               nil 'timeout)))))
-         (condition-case err
-             (progn
-               (setq errors (make-pipe-process :name "gog stderr" :buffer stderr
-                                               :noquery t :coding 'utf-8-unix
-                                               :sentinel #'finish))
-               (setq process (make-process :name "gog" :command command
-                                           :buffer stdout :stderr errors
-                                           :connection-type 'pipe :noquery t
-                                           :coding 'utf-8-unix :sentinel #'finish))
-               (setq timer (run-at-time timeout nil #'expire))
-               (when load
-                 (setq cancel
-                       (lambda ()
-                         (unless done
-                           (cleanup)
-                           (funcall reject '(vow-buffer-killed)))))
-                 (push cancel (cdr load)))
-               (finish))
-           (error
-            (cleanup)
-            (funcall reject err))))))))
+                               nil 'timeout))))
+            (start ()
+              (unless done
+                (let ((default-directory dir))
+                  (setq started t)
+                  (cl-incf gog--process-running)
+                  (setq stdout (generate-new-buffer " *gog stdout*"))
+                  (setq stderr (generate-new-buffer " *gog stderr*"))
+                  (condition-case err
+                      (progn
+                        (setq errors (make-pipe-process :name "gog stderr" :buffer stderr
+                                                        :noquery t :coding 'utf-8-unix
+                                                        :sentinel #'finish))
+                        (setq process (make-process :name "gog" :command command
+                                                    :buffer stdout :stderr errors
+                                                    :connection-type 'pipe :noquery t
+                                                    :coding 'utf-8-unix :sentinel #'finish))
+                        (when (and (numberp timeout) (> timeout 0))
+                          (setq timer (run-at-time timeout nil #'expire)))
+                        (finish))
+                    (file-missing
+                     (cleanup)
+                     (funcall reject
+                              (list 'gog-error
+                                    (format "%s was not found; install gog or customize `gog-program'"
+                                            (car command))
+                                    nil 'program-not-found)))
+                    (error
+                     (cleanup)
+                     (funcall reject err)))))))
+         (when load
+           (setq cancel
+                 (lambda ()
+                   (unless done
+                     (cleanup)
+                     (funcall reject '(vow-buffer-killed)))))
+           (push cancel (cdr load)))
+         (setq job #'start)
+         (setq gog--process-queue (nconc gog--process-queue (list job)))
+         (gog--drain-process-queue))))))
 
 (defun gog--wait-cancellable (thunk)
   "Call THUNK and wait synchronously for its vow to settle.
@@ -327,11 +373,19 @@ that gog has authorized."
       (vow-resolved gog-accounts)
     (vow-then (gog-run-read nil "auth" "list")
               (lambda (json)
-                (mapcar (lambda (account) (alist-get 'email account))
-                        (alist-get 'accounts json))))))
+                (let ((accounts (delq nil
+                                      (mapcar (lambda (account) (alist-get 'email account))
+                                              (alist-get 'accounts json)))))
+                  (unless accounts
+                    (signal 'gog-error
+                            '("No accounts are authorized; run `gog auth add <email>'"
+                              nil no-accounts)))
+                  accounts)))))
 
-(defun gog--load-accounts (buffer function)
-  "Call FUNCTION in BUFFER with its accounts when they are ready."
+(defun gog--load-accounts (buffer function &optional error-function)
+  "Call FUNCTION in BUFFER with its accounts when they are ready.
+When loading fails and ERROR-FUNCTION is non-nil, call it with the
+rejection reason in BUFFER before reporting the error."
   (with-current-buffer buffer
     (let* ((load (gog--begin-load))
            (gog--process-load load))
@@ -342,6 +396,9 @@ that gog has authorized."
                       (funcall function accounts))))
                 (lambda (reason)
                   (when (gog--current-load-p buffer load)
+                    (when error-function
+                      (with-current-buffer buffer
+                        (funcall error-function reason)))
                     (gog-report reason)))))))
 
 (defun gog-load-aliases ()
@@ -401,6 +458,24 @@ The hint names \"?\" when MAP binds it to `describe-mode'."
   (and (stringp string)
        (not (string-empty-p string))
        (ignore-errors (parse-iso8601-time-string string))))
+
+(defvar gog-mail--labels)
+(defvar gog-calendar--calendars)
+
+(defun gog-clear-caches (&optional accounts)
+  "Clear cached aliases, labels and calendars for ACCOUNTS (or all accounts)."
+  (setq gog--aliases nil)
+  (when (boundp 'gog-mail--labels)
+    (setq gog-mail--labels
+          (and accounts
+               (seq-remove (lambda (entry) (member (car entry) accounts))
+                           gog-mail--labels))))
+  (when (boundp 'gog-calendar--calendars)
+    (setq gog-calendar--calendars
+          (and accounts
+               (seq-remove (lambda (entry) (member (car entry) accounts))
+                           gog-calendar--calendars)))))
+
 
 (provide 'gog)
 

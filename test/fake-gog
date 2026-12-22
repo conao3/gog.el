@@ -3,6 +3,26 @@
 dir="${GOG_FAKE_DIR:?}"
 here=$(dirname "$0")
 printf '%s\n' "$*" >> "$dir/calls"
+if [ -f "$dir/track-concurrency" ]; then
+  mkdir -p "$dir/active"
+  trap 'rm -f "$dir/active/$$"' EXIT
+  : > "$dir/active/$$"
+  while ! mkdir "$dir/concurrency.lock" 2>/dev/null; do :; done
+  count=0
+  for f in "$dir/active"/*; do
+    [ -e "$f" ] && count=$((count + 1))
+  done
+  max=0
+  if [ -f "$dir/max-active" ]; then
+    read -r max < "$dir/max-active" || max=0
+  fi
+  if [ "$count" -gt "$max" ]; then
+    printf '%s\n' "$count" > "$dir/max-active"
+  fi
+  rmdir "$dir/concurrency.lock"
+  read -r delay < "$dir/track-concurrency" || delay=""
+  sleep "${delay:-0.06}"
+fi
 account=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -27,6 +47,14 @@ case "$1 $2 $3" in
   "auth list "*)
     if [ -f "$dir/slow-auth-list" ]; then
       exec sleep 5
+    fi
+    if [ -f "$dir/fail-auth-list" ]; then
+      echo 'OAuth credentials missing' >&2
+      exit 10
+    fi
+    if [ -f "$dir/empty-auth-list" ]; then
+      echo '{"accounts":[]}'
+      exit 0
     fi
     cat "$here/fixtures/auth-list.json"
     ;;
@@ -90,7 +118,17 @@ case "$1 $2 $3" in
       *) echo '{"urls":[]}' ;;
     esac
     ;;
-  "gmail raw "*) cat "$here/fixtures/raw.json" ;;
+  "gmail raw "*)
+    if [ -f "$dir/fail-raw-m-1" ] && [ "$3" = "m-1" ]; then
+      echo 'Message m-1 temporarily unavailable' >&2
+      exit 1
+    fi
+    if [ -f "$dir/null-raw" ]; then
+      echo '{"id":"m-1","raw":null}'
+    else
+      cat "$here/fixtures/raw.json"
+    fi
+    ;;
   "gmail drafts create")
     copy_file_argument body --body-file "$@"
     if [ "$account" = "invalid@example.com" ]; then

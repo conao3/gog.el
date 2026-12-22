@@ -232,7 +232,8 @@ The week starts on `calendar-week-start-day'."
                                            (cons (alist-get 'id calendar)
                                                  (alist-get 'summary calendar)))
                                          (alist-get 'calendars json))))
-                  (setf (alist-get account gog-calendar--calendars nil nil #'equal) calendars)
+                  (when calendars
+                    (setf (alist-get account gog-calendar--calendars nil nil #'equal) calendars))
                   calendars))
               (lambda (_) nil))))
 
@@ -283,6 +284,17 @@ The week starts on `calendar-week-start-day'."
   "W" #'gog-calendar-copy-link
   "g" #'revert-buffer)
 
+(defvar gog-calendar-event-change-functions nil
+  "Functions called after a calendar event is created, changed or deleted.")
+
+(defun gog-calendar--event-changed (&optional _event)
+  "Reread every live calendar buffer after an event change."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (and (derived-mode-p 'gog-calendar-mode)
+                 revert-buffer-function)
+        (funcall revert-buffer-function nil t)))))
+
 (define-derived-mode gog-calendar-mode special-mode "Gog-Calendar"
   "Major mode for the events of every account, one heading per day.
 Events that have ended are dimmed, and a line marks the current time
@@ -292,7 +304,8 @@ in today's events.
   (setq-local revert-buffer-function #'gog-calendar--revert)
   (setq-local bookmark-make-record-function #'gog-calendar--bookmark-record)
   (setq-local truncate-lines t)
-  (hl-line-mode 1))
+  (hl-line-mode 1)
+  (add-hook 'gog-calendar-event-change-functions #'gog-calendar--event-changed))
 
 (defun gog-calendar--format-time (event)
   "Return the time column of EVENT."
@@ -319,11 +332,11 @@ in today's events.
             (propertize (gog-calendar--format-time event) 'face 'gog-calendar-time)
             "  "
             (propertize (truncate-string-to-width
-                         (gog-account-label (gog-calendar-event-account event)) 8 nil ?\s "…")
+                         (gog-account-label (gog-calendar-event-account event)) 8 nil ?\s "...")
                         'face 'gog-calendar-account)
             " "
             (propertize (truncate-string-to-width
-                         (gog-calendar--calendar-name event) 16 nil ?\s "…")
+                         (gog-calendar--calendar-name event) 16 nil ?\s "...")
                         'face 'gog-calendar-calendar)
             " "
             (gog--one-line (gog-calendar--summary event))
@@ -437,15 +450,24 @@ the events."
 
 (defun gog-calendar--revert (&rest _)
   "Read the events of the calendar buffer again."
+  (when current-prefix-arg
+    (gog-clear-caches (and (local-variable-p 'gog-calendar--accounts)
+                           gog-calendar--accounts)))
+  (setq gog-calendar--loading t)
+  (setq gog-calendar--errors nil)
+  (setq mode-line-process ":loading")
+  (gog-calendar--render)
   (if (not (local-variable-p 'gog-calendar--accounts))
       (gog--load-accounts
        (current-buffer)
        (lambda (accounts)
          (setq gog-calendar--accounts accounts)
-         (gog-calendar--revert)))
-    (setq gog-calendar--loading t)
-    (setq mode-line-process ":loading")
-    (gog-calendar--render)
+         (gog-calendar--revert))
+       (lambda (reason)
+         (setq gog-calendar--loading nil)
+         (setq gog-calendar--errors (list (cons "gog" (gog-error-message reason))))
+         (setq mode-line-process ":error")
+         (gog-calendar--render)))
     (let ((buffer (current-buffer))
           (load (gog--begin-load)))
       (vow-catch (gog-calendar--load buffer)
@@ -459,8 +481,8 @@ the events."
 
 ;;;###autoload
 (defun gog-calendar (&optional date)
-  "List the events of every calendar of every account for a week.
-The week contains DATE, a Lisp time, or today."
+  "List the events of every calendar of every account.
+Show `gog-calendar-days' days from the week of DATE, a Lisp time, or today."
   (interactive)
   (let ((buffer (get-buffer-create "*gog-calendar*")))
     (with-current-buffer buffer
@@ -607,8 +629,18 @@ The week contains DATE, a Lisp time, or today."
                                           (alist-get 'attendees json) ", "))
                          ("Link" . ,(gog-calendar-event-link event))))
           (when (and value (not (string-empty-p value)))
-            (insert (propertize (format "%-10s" name) 'face 'gog-calendar-field)
-                    value "\n")))
+            (insert (propertize (format "%-10s" name) 'face 'gog-calendar-field))
+            (if (equal name "Link")
+                (insert-text-button
+                 (gog--one-line value)
+                 'face 'link
+                 'follow-link t
+                 'gog-url value
+                 'action (lambda (button)
+                           (browse-url (gog--validate-url (button-get button 'gog-url))))
+                 'help-echo "Open event in browser")
+              (insert value))
+            (insert "\n")))
         (when-let* ((description (gog-calendar-event-description event))
                     ((not (string-empty-p description))))
           (insert "\n" description "\n"))))))
@@ -731,17 +763,11 @@ For timed events, pass `--timezone' when TIMEZONE is given alone, or
                (cdr (assoc (completing-read "Account: " labels nil t) labels)))
               (t (cdar labels))))))
 
-(defun gog-calendar--after-change (message)
-  "Return a function that reports MESSAGE and reads the events again."
-  (let ((buffer (current-buffer))
-        (revert (and (derived-mode-p 'gog-calendar-mode 'gog-dashboard-mode)
-                     revert-buffer-function)))
-    (lambda (_)
-      (message "gog-calendar: %s" message)
-      (when (and revert (buffer-live-p buffer))
-        (with-current-buffer buffer
-          (when (eq revert revert-buffer-function)
-            (funcall revert nil t)))))))
+(defun gog-calendar--after-change (message &optional event)
+  "Return a function that reports MESSAGE and notifies event listeners of EVENT."
+  (lambda (_)
+    (message "gog-calendar: %s" message)
+    (run-hook-with-args 'gog-calendar-event-change-functions event)))
 
 (defun gog-calendar-create-event (account summary start end all-day location)
   "Create an event SUMMARY of ACCOUNT from START to END.
