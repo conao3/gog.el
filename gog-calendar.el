@@ -219,7 +219,7 @@ The week starts on `calendar-week-start-day'."
   "Return a vow that reads the calendars of ACCOUNT into `gog-calendar--calendars'."
   (if (assoc account gog-calendar--calendars)
       (vow-resolved (alist-get account gog-calendar--calendars nil nil #'equal))
-    (vow-then (gog-run account "calendar" "calendars")
+    (vow-then (gog-run-read account "calendar" "calendars")
               (lambda (json)
                 (let ((calendars (mapcar (lambda (calendar)
                                            (cons (alist-get 'id calendar)
@@ -616,7 +616,7 @@ The week contains DATE, a Lisp time, or today."
 (defun gog-calendar-browse ()
   "Open the event at point in Google Calendar in a web browser."
   (interactive nil gog-calendar-mode)
-  (browse-url (gog-calendar--event-link-at-point)))
+  (browse-url (gog--validate-url (gog-calendar--event-link-at-point))))
 
 (defun gog-calendar-copy-link ()
   "Copy the link of the event at point to the kill ring."
@@ -650,7 +650,14 @@ lasts the days from the day of START through the day of END."
 (defun gog-calendar--read-account ()
   "Return the account for a new event."
   (or gog-calendar-default-account
-      (let* ((accounts (or gog-calendar--accounts (vow-wait (gog-account-list) 30)))
+      (let* ((known (and (local-variable-p 'gog-calendar--accounts) gog-calendar--accounts))
+             (accounts (gog--wait-cancellable
+                        (lambda ()
+                          (vow-then (gog-load-aliases)
+                                    (lambda (_)
+                                      (if known
+                                          (vow-resolved known)
+                                        (gog-account-list)))))))
              (labels (mapcar (lambda (account) (cons (gog-account-label account) account))
                              accounts)))
         (cond ((null labels) (user-error "No gog accounts configured"))

@@ -81,9 +81,9 @@
 
 (cort-deftest gog/arguments
   '((:equal (gog--arguments "me" '("gmail" "search" "in:inbox"))
-            '("--json" "--no-input" "--account" "me" "gmail" "search" "in:inbox"))
+            '("--gmail-no-send" "--json" "--no-input" "--account" "me" "gmail" "search" "in:inbox"))
     (:equal (gog--arguments nil '("auth" "list"))
-            '("--json" "--no-input" "auth" "list"))))
+            '("--gmail-no-send" "--json" "--no-input" "auth" "list"))))
 
 (cort-deftest gog/error-data
   '((:equal (gog--error-data '(vow-process-failed ("gog") exit 4 "No auth for gmail x.\n\nOAuth:\n"))
@@ -107,15 +107,18 @@
               (vow-wait (gog-account-list) 10))
             '("you@example.com" "you@example.org"))
     (:equal (gog-tests--with-fake dir
-              (vow-wait (gog-run "empty@example.com" "gmail" "search" "x") 10))
+              (vow-wait (gog-run-read "empty@example.com" "gmail" "search" "x") 10))
             nil)
+    (:equal (gog-tests--with-fake dir
+              (gog-tests--rejection (gog-run "empty@example.com" "gmail" "search" "x")))
+            '(gog-error "exited with code 3" 3 nil))
     (:equal (gog-tests--with-fake dir
               (gog-tests--rejection (gog-run "broken@example.com" "gmail" "search" "x")))
             '(gog-error "No auth for gmail broken@example.com." 4 "auth_required"))
     (:equal (gog-tests--with-fake dir
               (vow-wait (gog-run "me" "auth" "list") 10)
               (gog-tests--calls dir))
-            '("--json --no-input --account me auth list"))))
+            '("--gmail-no-send --json --no-input --account me auth list"))))
 
 (cort-deftest gog/run-all
   '((:equal (gog-tests--with-fake dir
@@ -186,7 +189,7 @@
               (kill-buffer (gog-tests--search '("you@example.org")))
               (seq-filter (lambda (call) (string-match-p "gmail search" call))
                           (gog-tests--calls dir)))
-            '("--json --no-input --account you@example.org gmail search --max 50 -- in:inbox"))))
+            '("--gmail-no-send --json --no-input --account you@example.org gmail search --max 50 -- in:inbox"))))
 
 (cort-deftest gog-mail/actions
   '((:equal (gog-tests--with-fake dir
@@ -198,7 +201,7 @@
                              (car (last (gog-tests--calls dir))))
                   (kill-buffer))))
             '(("INBOX")
-              "--json --no-input --account you@example.com gmail labels modify t-1 --remove UNREAD"))
+              "--gmail-no-send --json --no-input --account you@example.com gmail labels modify t-1 --remove UNREAD"))
     (:equal (gog-tests--with-fake dir
               (with-current-buffer (gog-tests--search '("you@example.com"))
                 (goto-char (point-min))
@@ -210,7 +213,7 @@
                              (car (last (gog-tests--calls dir))))
                   (kill-buffer))))
             '(("UNREAD") gog-mail-dimmed nil
-              "--json --no-input --account you@example.com gmail archive --thread t-1"))))
+              "--gmail-no-send --json --no-input --account you@example.com gmail archive --thread t-1"))))
 
 
 ;;; gog-mail.el: messages
@@ -312,7 +315,8 @@
               "--note-file" "/tmp/note"))
     (:equal (gog-mail-draft-arguments '(:account "me" :reply-to "m-2" :draft-id "r-1")
                                       "friend@example.com" "" "" "Re: Lunch" "/tmp/body")
-            '("gmail" "drafts" "update" "r-1" "--to" "friend@example.com"
+            '("gmail" "drafts" "update" "r-1"
+              "--to" "friend@example.com" "--cc" "" "--bcc" ""
               "--subject" "Re: Lunch" "--body-file" "/tmp/body"
               "--reply-to-message-id" "m-2"))))
 
@@ -346,7 +350,7 @@
                       (replace-regexp-in-string "--body-file [^ ]+" "--body-file FILE"
                                                 (car (last (gog-tests--calls dir)))))))
             (list nil "\nSee you at noon.\n"
-                  "--json --no-input --account you@example.com gmail drafts create --to friend@example.com --subject Re: Lunch --body-file FILE --reply-to-message-id m-2"))))
+                  "--gmail-no-send --json --no-input --account you@example.com gmail drafts create --to friend@example.com --subject Re: Lunch --body-file FILE --reply-to-message-id m-2"))))
 
 
 ;;; gog-calendar.el
@@ -422,7 +426,7 @@
                                  (seq-find (lambda (call) (string-match-p "calendar events" call))
                                            (gog-tests--calls dir)))
                       (kill-buffer))))))
-            '(t t "--json --no-input --account you@example.com calendar events --all --from 2026-11-23T00:00:00-05:00 --to 2026-11-30T00:00:00-05:00 --max 250 --all-pages"))))
+            '(t t "--gmail-no-send --json --no-input --account you@example.com calendar events --all --from 2026-11-23T00:00:00-05:00 --to 2026-11-30T00:00:00-05:00 --max 250 --all-pages"))))
 
 
 ;;; gog-dashboard.el
@@ -446,7 +450,7 @@
                                            (gog-tests--calls dir)))
                       (kill-buffer))))))
             '(2 t "t-1"
-                "--json --no-input --account you@example.com gmail search --max 20 -- is:unread in:inbox"))))
+                "--gmail-no-send --json --no-input --account you@example.com gmail search --max 20 -- is:unread in:inbox"))))
 
 (cort-deftest gog/timeout
   '((:equal (gog-tests--with-fake dir
@@ -793,5 +797,169 @@
               (gog-tests--rejection
                (gog-mail--thread-url (gog-mail-thread-create :account "empty@example.com" :id "t-1"))))
             '(gog-error "The thread has no link" nil missing-link))))
+
+(cort-deftest gog-mail/draft-forbid-send
+  '((:equal (save-window-excursion
+              (let* ((sent nil)
+                     (send-mail-function (lambda () (setq sent t)))
+                     (message-send-mail-function (lambda () (setq sent t)))
+                     (buffer (gog-mail--draft-buffer "you@example.com" "friend@example.com"
+                                                     "" "Subject" "Body\n" nil)))
+                (unwind-protect
+                    (with-current-buffer buffer
+                      (save-excursion
+                        (goto-char (point-min))
+                        (insert "From: you@example.com\n"))
+                      (set-buffer-modified-p nil)
+                      (list (command-remapping 'message-send)
+                            (command-remapping 'message-send-and-exit)
+                            (car (condition-case err (message-send) (user-error err)))
+                            (car (condition-case err (message-send-and-exit) (user-error err)))
+                            sent))
+                  (when (buffer-live-p buffer)
+                    (with-current-buffer buffer (set-buffer-modified-p nil))
+                    (kill-buffer buffer)))))
+            '(gog-mail-save-draft gog-mail-save-draft user-error user-error nil))))
+
+(cort-deftest gog-mail/draft-update-clears-cc-bcc
+  '((:equal (gog-tests--with-fake dir
+              (save-window-excursion
+                (let ((buffer (gog-mail--draft-buffer "you@example.com" "friend@example.com"
+                                                      "team@example.org" "Re: Lunch" "Hello\n"
+                                                      (list :reply-to "m-2"))))
+                  (unwind-protect
+                      (with-current-buffer buffer
+                        (vow-wait (gog-mail-save-draft-and-continue) 10)
+                        (goto-char (point-min))
+                        (re-search-forward "^Cc: .*$")
+                        (replace-match "Cc: ")
+                        (vow-wait (gog-mail-save-draft-and-continue) 10)
+                        (replace-regexp-in-string "--body-file [^ ]+" "--body-file FILE"
+                                                  (car (last (gog-tests--calls dir)))))
+                    (when (buffer-live-p buffer)
+                      (with-current-buffer buffer (set-buffer-modified-p nil))
+                      (kill-buffer buffer))))))
+            "--gmail-no-send --json --no-input --account you@example.com gmail drafts update r-1 --to friend@example.com --cc  --bcc  --subject Re: Lunch --body-file FILE --reply-to-message-id m-2")))
+
+(cort-deftest gog-mail/draft-kill-query
+  '((:equal (save-window-excursion
+              (let ((asked 0)
+                    (clean (gog-mail--draft-buffer "you@example.com" "a@example.com" "" "S" "B" nil))
+                    (dirty (gog-mail--draft-buffer "you@example.com" "a@example.com" "" "S" "B" nil)))
+                (unwind-protect
+                    (progn
+                      (cl-letf (((symbol-function 'y-or-n-p)
+                                 (lambda (_) (cl-incf asked) nil)))
+                        (kill-buffer clean))
+                      (let ((clean-killed (not (buffer-live-p clean)))
+                            (clean-asked asked))
+                        (with-current-buffer dirty
+                          (goto-char (point-max))
+                          (insert "edit"))
+                        (let ((refused-kill
+                               (cl-letf (((symbol-function 'y-or-n-p)
+                                          (lambda (_) (cl-incf asked) nil)))
+                                 (kill-buffer dirty)
+                                 (buffer-live-p dirty)))
+                              (refused-exit
+                               (cl-letf (((symbol-function 'y-or-n-p)
+                                          (lambda (_) nil)))
+                                 (run-hook-with-args-until-failure 'kill-emacs-query-functions))))
+                          (list clean-killed clean-asked refused-kill refused-exit))))
+                  (dolist (buf (list clean dirty))
+                    (when (buffer-live-p buf)
+                      (with-current-buffer buf (set-buffer-modified-p nil))
+                      (kill-buffer buf))))))
+            '(t 0 t nil))))
+
+(cort-deftest gog/mutating-exit-3-fails
+  '((:equal (gog-tests--with-fake dir
+              (let ((buffer (gog-tests--search '("you@example.com")))
+                    reports)
+                (unwind-protect
+                    (with-current-buffer buffer
+                      (write-region "" nil (expand-file-name "mutate-exit-3" dir) nil 'silent)
+                      (goto-char (point-min))
+                      (cl-letf (((symbol-function 'gog-report)
+                                 (lambda (reason) (push reason reports))))
+                        (vow-wait (gog-mail-archive) 10)
+                        (goto-char (point-min))
+                        (vow-wait (gog-mail-toggle-unread) 10))
+                      (list (gog-mail-thread-labels (car gog-mail--threads))
+                            (gog-mail-thread-state (car gog-mail--threads))
+                            (mapcar (lambda (r) (list (car r) (nth 2 r))) (nreverse reports))))
+                  (kill-buffer buffer))))
+            '(("UNREAD" "INBOX") nil ((gog-error 3) (gog-error 3))))))
+
+(cort-deftest gog/url-scheme-and-sanitization
+  '((:equal (gog-tests--with-fake dir
+              (let ((browsed nil))
+                (cl-letf (((symbol-function 'browse-url)
+                           (lambda (url &rest _) (push url browsed))))
+                  (list
+                   (with-temp-buffer
+                     (gog-calendar-mode)
+                     (let ((inhibit-read-only t))
+                       (insert (propertize "e1\n" 'gog-calendar-event
+                                           (gog-calendar-event-create :link "file:///etc/passwd"))
+                               (propertize "e2\n" 'gog-calendar-event
+                                           (gog-calendar-event-create :link "javascript:alert(1)"))))
+                     (goto-char (point-min))
+                     (let ((r1 (car (condition-case err (gog-calendar-browse) (user-error err)))))
+                       (forward-line 1)
+                       (list r1 (car (condition-case err (gog-calendar-browse) (user-error err))))))
+                   (with-temp-buffer
+                     (gog-mail-show-mode)
+                     (setq gog-mail--thread (gog-mail-thread-create :account "fileurl@example.com" :id "t-1"))
+                     (let ((r1 (car (condition-case err (gog-mail-browse) (user-error err)))))
+                       (setq gog-mail--thread (gog-mail-thread-create :account "jsurl@example.com" :id "t-1"))
+                       (list r1 (car (condition-case err (gog-mail-browse) (user-error err))))))
+                   browsed))))
+            '((user-error user-error) (user-error user-error) nil))
+    (:equal (gog--one-line "report\u202egnp.exe\u0007\u007f\u0085\u2066")
+            "reportgnp.exe")
+    (:equal (let ((handle (gog-mail-dissect
+                           (encode-coding-string
+                            (concat "MIME-Version: 1.0\r\n"
+                                    "Content-Type: application/octet-stream\r\n"
+                                    "Content-Disposition: attachment; filename*=utf-8''doc%E2%80%AEfdp.scr\r\n\r\n"
+                                    "abc\r\n")
+                            'us-ascii))))
+              (unwind-protect
+                  (with-temp-buffer
+                    (gog-mail--insert-attachment (car (gog-mail-attachments handle)))
+                    (list (not (null (string-search "docfdp.scr" (buffer-string))))
+                          (string-search "\u202e" (buffer-string))))
+                (mm-destroy-parts handle)))
+            '(t nil))))
+
+(cort-deftest gog/temp-file-modes-and-cancellable-wait
+  '((:equal (let ((orig (default-file-modes))
+                  modes)
+              (unwind-protect
+                  (progn
+                    (set-default-file-modes #o755)
+                    (vow-wait
+                     (gog-with-text-file "secret"
+                                         (lambda (path)
+                                           (setq modes (logand (file-modes path) #o777))
+                                           (vow-resolved t)))
+                     10)
+                    modes)
+                (set-default-file-modes orig)))
+            #o600)
+    (:equal (gog-tests--with-fake dir
+              (write-region "" nil (expand-file-name "slow-auth-list" dir) nil 'silent)
+              (let ((before (process-list))
+                    (inhibit-quit nil)
+                    (timer (run-at-time 0.05 nil (lambda () (setq quit-flag t)))))
+                (unwind-protect
+                    (list (condition-case nil
+                              (progn (gog-mail--read-account) 'completed)
+                            (quit 'quit))
+                          (seq-difference (process-list) before))
+                  (cancel-timer timer)
+                  (setq quit-flag nil))))
+            '(quit nil))))
 
 ;;; gog-tests.el ends here

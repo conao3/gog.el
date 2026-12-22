@@ -189,9 +189,10 @@ with non-ASCII characters are kept."
 (defun gog-mail--short-from (from)
   "Return the display name of the From header FROM, or its address."
   (let ((pair (car (gog-mail-parse-addresses from))))
-    (string-trim
-     (or (cdr pair) (car pair) (rfc2047-decode-string from))
-     "[\" ]+" "[\" ]+")))
+    (gog--one-line
+     (string-trim
+      (or (cdr pair) (car pair) (rfc2047-decode-string from))
+      "[\" ]+" "[\" ]+"))))
 
 (defun gog-mail--label-name (account id)
   "Return the name of the label ID of ACCOUNT."
@@ -215,7 +216,7 @@ with non-ASCII characters are kept."
   "Return a vow that reads the labels of ACCOUNT into `gog-mail--labels'."
   (if (assoc account gog-mail--labels)
       (vow-resolved (alist-get account gog-mail--labels nil nil #'equal))
-    (vow-then (gog-run account "gmail" "labels" "list")
+    (vow-then (gog-run-read account "gmail" "labels" "list")
               (lambda (json)
                 (let ((labels (mapcar (lambda (label)
                                         (cons (alist-get 'id label)
@@ -665,8 +666,8 @@ ADD and REMOVE are lists of label IDs or names.  Return a vow."
       (gog-mail--advance)
       (vow-catch
        (vow-then
-        (vow-then (gog-run (gog-mail-thread-account thread)
-                           "gmail" "thread" "get" (gog-mail-thread-id thread))
+        (vow-then (gog-run-read (gog-mail-thread-account thread)
+                                "gmail" "thread" "get" (gog-mail-thread-id thread))
                   (lambda (json)
                     (apply #'gog-run (gog-mail-thread-account thread)
                            "gmail" "trash"
@@ -680,8 +681,8 @@ ADD and REMOVE are lists of label IDs or names.  Return a vow."
 
 (defun gog-mail--thread-url (thread)
   "Return a vow for the Gmail URL of THREAD."
-  (vow-then (gog-run (gog-mail-thread-account thread)
-                    "gmail" "url" (gog-mail-thread-id thread))
+  (vow-then (gog-run-read (gog-mail-thread-account thread)
+                          "gmail" "url" (gog-mail-thread-id thread))
             (lambda (json)
               (let ((url (alist-get 'url (car (alist-get 'urls json)))))
                 (if (and (stringp url) (not (string-blank-p url)))
@@ -691,9 +692,12 @@ ADD and REMOVE are lists of label IDs or names.  Return a vow."
 (defun gog-mail-browse ()
   "Open the thread at point in Gmail in a web browser."
   (interactive nil gog-mail-search-mode gog-mail-show-mode)
-  (vow-catch (vow-then (gog-mail--thread-url (gog-mail--current-thread))
-                       #'browse-url)
-             #'gog-report))
+  (let ((thread (gog-mail--current-thread)))
+    (when-let* ((url (condition-case err
+                         (gog--wait-cancellable
+                          (lambda () (gog-mail--thread-url thread)))
+                       (gog-error (gog-report err) nil))))
+      (browse-url (gog--validate-url url)))))
 
 (defun gog-mail-copy-link ()
   "Copy the Gmail URL of the thread at point to the kill ring."
@@ -1103,8 +1107,8 @@ the start of the message."
          (thread (buffer-local-value 'gog-mail--thread buffer))
          (account (gog-mail-thread-account thread))
          (json (vow-await (let ((gog--process-load load))
-                            (gog-run account "gmail" "thread" "get"
-                                     (gog-mail-thread-id thread)))))
+                            (gog-run-read account "gmail" "thread" "get"
+                                          (gog-mail-thread-id thread)))))
          (messages (alist-get 'messages (alist-get 'thread json))))
     (when (gog--current-load-p buffer load)
       (let ((raws (vow-await
@@ -1381,7 +1385,34 @@ forwards.")
   "C-c C-s" #'gog-mail-save-draft
   "C-c C-d" #'gog-mail-save-draft
   "C-x C-s" #'gog-mail-save-draft-and-continue
-  "C-c C-k" #'gog-mail-discard-draft)
+  "C-c C-k" #'gog-mail-discard-draft
+  "<remap> <message-send>" #'gog-mail-save-draft
+  "<remap> <message-send-and-exit>" #'gog-mail-save-draft
+  "<remap> <mail-send>" #'gog-mail-save-draft
+  "<remap> <mail-send-and-exit>" #'gog-mail-save-draft)
+
+(defun gog-mail--forbid-send (&rest _)
+  "Refuse to send mail from a gog draft buffer."
+  (user-error "Sending mail is disabled in gog.el; save the draft with `C-c C-c'"))
+
+(defun gog-mail--draft-kill-query ()
+  "Ask before killing a draft buffer with unsaved edits or an active save."
+  (cond
+   ((not gog-mail-draft-mode) t)
+   (gog-mail--saving-draft
+    (y-or-n-p (format "Draft save in progress in %s; discard anyway? " (buffer-name))))
+   ((buffer-modified-p)
+    (y-or-n-p (format "Discard unsaved draft in %s? " (buffer-name))))
+   (t t)))
+
+(defun gog-mail--draft-kill-emacs-query ()
+  "Ask before exiting Emacs when unsaved gog draft buffers exist."
+  (or (not (seq-some (lambda (buffer)
+                       (and (buffer-local-value 'gog-mail-draft-mode buffer)
+                            (or (buffer-local-value 'gog-mail--saving-draft buffer)
+                                (buffer-modified-p buffer))))
+                     (buffer-list)))
+      (y-or-n-p "Unsaved gog draft buffers exist; exit anyway? ")))
 
 (define-minor-mode gog-mail-draft-mode
   "Minor mode for a message buffer that is saved as a Gmail draft.
@@ -1393,7 +1424,17 @@ draft.  The message is never sent.
 
 \\{gog-mail-draft-mode-map}"
   :lighter " Gog-Draft"
-  :keymap gog-mail-draft-mode-map)
+  :keymap gog-mail-draft-mode-map
+  (if gog-mail-draft-mode
+      (progn
+        (setq-local message-send-mail-function #'gog-mail--forbid-send)
+        (setq-local send-mail-function #'gog-mail--forbid-send)
+        (setq-local buffer-offer-save t)
+        (add-hook 'message-send-hook #'gog-mail--forbid-send nil t)
+        (add-hook 'kill-buffer-query-functions #'gog-mail--draft-kill-query nil t)
+        (add-hook 'kill-emacs-query-functions #'gog-mail--draft-kill-emacs-query))
+    (remove-hook 'message-send-hook #'gog-mail--forbid-send t)
+    (remove-hook 'kill-buffer-query-functions #'gog-mail--draft-kill-query t)))
 
 (defun gog-mail--account-email (account)
   "Return the email address of ACCOUNT, an alias or an address."
@@ -1524,8 +1565,8 @@ DRAFT is the plist stored in `gog-mail--draft'.  Return the buffer."
   "Return the last message ID, headers and optional text of THREAD.
 Fetch and decode the message body when INCLUDE-TEXT is non-nil."
   (let* ((account (gog-mail-thread-account thread))
-         (json (vow-await (gog-run account "gmail" "thread" "get"
-                                   (gog-mail-thread-id thread))))
+         (json (vow-await (gog-run-read account "gmail" "thread" "get"
+                                        (gog-mail-thread-id thread))))
          (message (car (last (alist-get 'messages (alist-get 'thread json)))))
          (id (or (alist-get 'id message) (user-error "This thread has no messages")))
          (headers (alist-get 'headers (alist-get 'payload message))))
@@ -1593,9 +1634,14 @@ message, whose attachments are kept."
 
 (defun gog-mail--read-account ()
   "Read an account for a new draft."
-  (let* ((accounts (vow-wait (vow-then (gog-load-aliases)
-                                       (lambda (_) (gog-account-list)))
-                             30))
+  (let* ((known (and (local-variable-p 'gog-mail--accounts) gog-mail--accounts))
+         (accounts (gog--wait-cancellable
+                    (lambda ()
+                      (vow-then (gog-load-aliases)
+                                (lambda (_)
+                                  (if known
+                                      (vow-resolved known)
+                                    (gog-account-list)))))))
          (labels (mapcar (lambda (account) (cons (gog-account-label account) account))
                          accounts)))
     (cond ((null labels) (user-error "No gog accounts configured"))
@@ -1616,14 +1662,16 @@ message, whose attachments are kept."
 (defun gog-mail-draft-arguments (draft to cc bcc subject file)
   "Return the gog arguments that save DRAFT with the body in FILE.
 DRAFT is the plist of `gog-mail--draft'.  TO, CC, BCC and SUBJECT
-are header values; empty ones are left out."
+are header values; empty ones are left out for new drafts and
+passed explicitly when updating an existing draft."
   (let ((addresses (append (and (not (string-empty-p to)) (list "--to" to))
                            (and (not (string-empty-p cc)) (list "--cc" cc))
                            (and (not (string-empty-p bcc)) (list "--bcc" bcc)))))
     (cond
      ((plist-get draft :draft-id)
-      (append (list "gmail" "drafts" "update" (plist-get draft :draft-id)) addresses
-              (list "--subject" subject "--body-file" file)
+      (append (list "gmail" "drafts" "update" (plist-get draft :draft-id)
+                    "--to" to "--cc" cc "--bcc" bcc
+                    "--subject" subject "--body-file" file)
               (and (plist-get draft :reply-to)
                    (list "--reply-to-message-id" (plist-get draft :reply-to)))))
      ((plist-get draft :forward)

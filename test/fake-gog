@@ -4,12 +4,13 @@ dir="${GOG_FAKE_DIR:?}"
 here=$(dirname "$0")
 printf '%s\n' "$*" >> "$dir/calls"
 account=""
-[ "$1" = "--json" ] && shift
-[ "$1" = "--no-input" ] && shift
-if [ "$1" = "--account" ]; then
-  account="$2"
-  shift 2
-fi
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --gmail-no-send|--json|--no-input) shift ;;
+    --account) account="$2"; shift 2 ;;
+    *) break ;;
+  esac
+done
 copy_file_argument() {
   name="$1"
   flag="$2"
@@ -23,7 +24,12 @@ copy_file_argument() {
   done
 }
 case "$1 $2 $3" in
-  "auth list "*) cat "$here/fixtures/auth-list.json" ;;
+  "auth list "*)
+    if [ -f "$dir/slow-auth-list" ]; then
+      exec sleep 5
+    fi
+    cat "$here/fixtures/auth-list.json"
+    ;;
   "auth alias list")
     if [ -f "$dir/fail-alias-list" ]; then
       rm "$dir/fail-alias-list"
@@ -33,7 +39,12 @@ case "$1 $2 $3" in
     cat "$here/fixtures/alias-list.json"
     ;;
   "gmail labels list") cat "$here/fixtures/labels.json" ;;
-  "gmail labels modify" | "gmail archive "* | "gmail trash "*) echo '{"ok":true}' ;;
+  "gmail labels modify" | "gmail archive "* | "gmail trash "*)
+    if [ -f "$dir/mutate-exit-3" ]; then
+      exit 3
+    fi
+    echo '{"ok":true}'
+    ;;
   "gmail search "*)
     case "$account" in
       you@example.com)
@@ -68,6 +79,8 @@ case "$1 $2 $3" in
     case "$account" in
       you@example.com) echo '{"urls":[{"url":"https://mail.example.com/threads/t-1"}]}' ;;
       you@example.org) echo '{"urls":[{"url":"https://mail.example.org/threads/t-1"}]}' ;;
+      fileurl@example.com) echo '{"urls":[{"url":"file:///etc/passwd"}]}' ;;
+      jsurl@example.com) echo '{"urls":[{"url":"javascript:alert(1)"}]}' ;;
       *) echo '{"urls":[]}' ;;
     esac
     ;;
@@ -80,9 +93,22 @@ case "$1 $2 $3" in
       echo '{"draftId":"r-1","message":{"id":"m-draft","threadId":"t-1"}}'
     fi
     ;;
+  "gmail drafts update")
+    copy_file_argument body --body-file "$@"
+    echo '{"draftId":"r-1","message":{"id":"m-draft","threadId":"t-1"}}'
+    ;;
+  "gmail drafts forward")
+    copy_file_argument note --note-file "$@"
+    echo '{"draftId":"r-fwd","message":{"id":"m-fwd","threadId":"t-1"}}'
+    ;;
   "calendar events "*) cat "$here/fixtures/events.json" ;;
   "calendar calendars "*) echo '{"calendars":[{"id":"you@example.com","summary":"Personal"},{"id":"holidays@example.com","summary":"Holidays"}]}' ;;
-  "calendar create "* | "calendar update "* | "calendar delete "* | "calendar respond "*) echo '{"ok":true}' ;;
+  "calendar create "* | "calendar update "* | "calendar delete "* | "calendar respond "*)
+    if [ -f "$dir/mutate-exit-3" ]; then
+      exit 3
+    fi
+    echo '{"ok":true}'
+    ;;
   *)
     echo "fake-gog: unexpected arguments: $*" >&2
     exit 1

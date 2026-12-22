@@ -89,7 +89,7 @@ When nil, use every account that `gog auth list' reports."
 (defun gog--arguments (account args)
   "Return the gog arguments for ACCOUNT and ARGS.
 ACCOUNT is an alias or an email address, or nil for no account."
-  (append (list "--json" "--no-input")
+  (append (list "--gmail-no-send" "--json" "--no-input")
           (and account (list "--account" account))
           args))
 
@@ -110,8 +110,21 @@ ACCOUNT is an alias or an email address, or nil for no account."
      (signal 'gog-error '("gog returned invalid JSON" nil invalid-json)))))
 
 (defun gog--one-line (string)
-  "Return STRING with folded line breaks replaced by spaces."
-  (string-trim (replace-regexp-in-string "[ \t]*[\r\n]+[ \t\r\n]*" " " string)))
+  "Return STRING as one sanitized line without BiDi or control characters."
+  (string-trim
+   (replace-regexp-in-string
+    "[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+"
+    ""
+    (replace-regexp-in-string "[ \t]*[\r\n]+[ \t\r\n]*" " " string))))
+
+(defun gog--validate-url (url)
+  "Return URL when it uses HTTP or HTTPS, or signal a user error."
+  (let ((case-fold-search t))
+    (if (and (stringp url)
+             (string-match-p "\\`https?://[^ \t\r\n]+" url))
+        url
+      (user-error "Refusing to open non-HTTP(S) URL: %s"
+                  (gog--one-line (or url ""))))))
 
 (defun gog--json-error (output)
   "Return the error object encoded in gog OUTPUT, if present."
@@ -224,20 +237,47 @@ The data is (MESSAGE CODE CLASS)."
             (cleanup)
             (funcall reject err))))))))
 
-(defun gog-run (account &rest args)
+(defun gog--wait-cancellable (thunk)
+  "Call THUNK and wait synchronously for its vow to settle.
+Cancel any started gog processes if the wait does not complete."
+  (let* ((load (list 'sync-load))
+         (gog--process-load load)
+         vow settled)
+    (unwind-protect
+        (progn
+          (setq vow (funcall thunk))
+          (prog1 (vow-wait vow gog-process-timeout)
+            (setq settled t)))
+      (unless settled
+        (when (vow-p vow)
+          (vow-catch vow #'ignore))
+        (dolist (cancel (copy-sequence (cdr load)))
+          (funcall cancel))))))
+
+(defun gog--run (empty-ok account args)
   "Run gog for ACCOUNT with ARGS and return a vow for the parsed JSON.
-ACCOUNT is an alias or an email address, or nil.  `--json' and
-`--no-input' are added.  An exit with code 3 (no results) fulfills
-the vow with nil.  Other failures reject it with a `gog-error' whose
-data is (MESSAGE CODE CLASS)."
+When EMPTY-OK is non-nil, exit code 3 fulfills the vow with nil."
   (let ((default-directory (gog--local-directory)))
     (vow-then (gog--process (cons gog-program (gog--arguments account args)))
               #'gog--decode-response
               (lambda (reason)
                 (pcase reason
                   ((or `(gog-error . ,_) `(vow-buffer-killed . ,_)) (vow-rejected reason))
-                  (`(vow-process-failed ,_command exit 3 . ,_) nil)
+                  ((and `(vow-process-failed ,_command exit 3 . ,_) (guard empty-ok)) nil)
                   (_ (vow-rejected (cons 'gog-error (gog--error-data reason)))))))))
+
+(defun gog-run (account &rest args)
+  "Run gog for ACCOUNT with ARGS and return a vow for the parsed JSON.
+ACCOUNT is an alias or an email address, or nil.  `--gmail-no-send',
+`--json' and `--no-input' are added.  Failures reject the vow with a
+`gog-error' whose data is (MESSAGE CODE CLASS)."
+  (gog--run nil account args))
+
+(defun gog-run-read (account &rest args)
+  "Run a read-only gog command for ACCOUNT with ARGS.
+Like `gog-run', except an exit with code 3 (no results) fulfills the
+vow with nil."
+  (gog--run t account args))
 
 (defun gog-error-message (reason)
   "Return a one-line message for the rejection REASON of a gog call."
@@ -260,14 +300,16 @@ data is (MESSAGE CODE CLASS)."
 (defun gog-with-text-file (text function)
   "Write TEXT to a private temporary file and call FUNCTION with its name.
 FUNCTION returns a vow.  The file is deleted when the vow settles."
-  (let ((file (make-temp-file "gog-"))
+  (let ((file (with-file-modes #o600 (make-temp-file "gog-")))
         (started nil))
     (unwind-protect
         (prog1
             (progn
-              (let ((coding-system-for-write 'utf-8-unix))
-                (with-temp-file file
-                  (insert text)))
+              (with-file-modes #o600
+                (let ((coding-system-for-write 'utf-8-unix))
+                  (with-temp-file file
+                    (insert text)))
+                (set-file-modes file #o600 'nofollow))
               (vow-finally (funcall function file)
                            (lambda () (ignore-errors (delete-file file)))))
           (setq started t))
@@ -283,7 +325,7 @@ The value is `gog-accounts', or the email addresses of every account
 that gog has authorized."
   (if gog-accounts
       (vow-resolved gog-accounts)
-    (vow-then (gog-run nil "auth" "list")
+    (vow-then (gog-run-read nil "auth" "list")
               (lambda (json)
                 (mapcar (lambda (account) (alist-get 'email account))
                         (alist-get 'accounts json))))))
@@ -306,7 +348,7 @@ that gog has authorized."
   "Return a vow that reads the gog aliases into `gog--aliases'."
   (if gog--aliases
       (vow-resolved gog--aliases)
-    (vow-then (gog-run nil "auth" "alias" "list")
+    (vow-then (gog-run-read nil "auth" "alias" "list")
               (lambda (json)
                 (setq gog--aliases
                       (or (mapcar (lambda (pair)
@@ -328,7 +370,7 @@ ACCOUNTS.  RESULT is the parsed JSON, or (gog-error MESSAGE CODE
 CLASS) when the run for that account failed."
   (vow-all
    (mapcar (lambda (account)
-             (vow-then (apply #'gog-run account args)
+             (vow-then (apply #'gog-run-read account args)
                        (lambda (json) (cons account json))
                        (lambda (reason)
                          (cons account
