@@ -32,12 +32,13 @@
 (require 'tabulated-list)
 (require 'mm-decode)
 (require 'mail-parse)
+(require 'mail-utils)
 (require 'rfc2047)
 (require 'shr)
 (require 'hl-line)
+(require 'message)
 
 (declare-function bookmark-prop-get "bookmark" (bookmark prop))
-(require 'message)
 
 (defcustom gog-mail-search-max 50
   "Number of threads that one search reads from each account."
@@ -194,19 +195,54 @@ with non-ASCII characters are kept."
       (or (cdr pair) (car pair) (rfc2047-decode-string from))
       "[\" ]+" "[\" ]+"))))
 
+(defconst gog-mail--system-label-regexp
+  "\\`\\(?:INBOX\\|UNREAD\\|STARRED\\|IMPORTANT\\|SENT\\|DRAFT\\|TRASH\\|SPAM\\|CHAT\\|CATEGORY_[A-Z0-9_]+\\)\\'"
+  "Regular expression matching Gmail system label IDs.")
+
+(defun gog-mail--system-label-p (label)
+  "Return non-nil if LABEL is a known Gmail system label ID."
+  (let ((case-fold-search nil))
+    (and (stringp label)
+         (string-match-p gog-mail--system-label-regexp label)
+         t)))
+
+(defun gog-mail--normalize-label-id (account label)
+  "Return the canonical label ID of LABEL for ACCOUNT.
+LABEL may be a label ID or a label display name."
+  (let ((labels (alist-get account gog-mail--labels nil nil #'equal)))
+    (cond
+     ((assoc label labels) label)
+     ((car (rassoc label labels)))
+     (t label))))
+
+(defun gog-mail--label-display-name (account label)
+  "Return the display name of LABEL for ACCOUNT."
+  (let* ((labels (alist-get account gog-mail--labels nil nil #'equal))
+         (id (gog-mail--normalize-label-id account label))
+         (name (or (cdr (assoc id labels)) label)))
+    (if (gog-mail--system-label-p id)
+        (downcase name)
+      name)))
+
 (defun gog-mail--label-name (account id)
   "Return the name of the label ID of ACCOUNT."
-  (or (cdr (assoc id (alist-get account gog-mail--labels nil nil #'equal)))
-      id))
+  (let ((labels (alist-get account gog-mail--labels nil nil #'equal)))
+    (or (cdr (assoc id labels))
+        (cdr (assoc (gog-mail--normalize-label-id account id) labels))
+        id)))
 
 (defun gog-mail--visible-labels (thread)
   "Return the label names of THREAD to show, as one string."
-  (mapconcat (lambda (id)
-               (let ((name (gog-mail--label-name (gog-mail-thread-account thread) id)))
-                 (if (equal name id) (downcase id) name)))
-             (seq-remove (lambda (id) (member id gog-mail-hidden-labels))
-                         (gog-mail-thread-labels thread))
-             " "))
+  (let ((account (gog-mail-thread-account thread)))
+    (mapconcat
+     (lambda (label)
+       (gog-mail--label-display-name account label))
+     (seq-remove (lambda (label)
+                   (or (member label gog-mail-hidden-labels)
+                       (member (gog-mail--normalize-label-id account label)
+                               gog-mail-hidden-labels)))
+                 (gog-mail-thread-labels thread))
+     " ")))
 
 (defun gog-mail--unread-p (thread)
   "Return non-nil if THREAD is unread."
@@ -579,15 +615,28 @@ search buffer that lists the same thread is redrawn."
 (defun gog-mail--modify-labels (thread add remove)
   "Add the labels ADD to THREAD and remove the labels REMOVE.
 ADD and REMOVE are lists of label IDs or names.  Return a vow."
-  (vow-then (apply #'gog-run (gog-mail-thread-account thread)
-                   "gmail" "labels" "modify" (gog-mail-thread-id thread)
-                   (append (and add (list "--add" (string-join add ",")))
-                           (and remove (list "--remove" (string-join remove ",")))))
-            (lambda (_)
-              (gog-mail--update-thread
-               thread
-               (lambda (labels)
-                 (seq-uniq (append (seq-difference labels remove) add)))))))
+  (let* ((account (gog-mail-thread-account thread))
+         (normalize (lambda (label)
+                      (let ((id (gog-mail--normalize-label-id account label)))
+                        (when (string-search "," id)
+                          (user-error "Cannot resolve label ID for %s" label))
+                        id)))
+         (add-ids (mapcar normalize add))
+         (remove-ids (mapcar normalize remove)))
+    (vow-then (apply #'gog-run account
+                     "gmail" "labels" "modify" (gog-mail-thread-id thread)
+                     (append (mapcan (lambda (id) (list "--add" id)) add-ids)
+                             (mapcan (lambda (id) (list "--remove" id)) remove-ids)))
+              (lambda (_)
+                (gog-mail--update-thread
+                 thread
+                 (lambda (labels)
+                   (let ((current (mapcar (lambda (l)
+                                            (gog-mail--normalize-label-id account l))
+                                          labels)))
+                     (seq-uniq (append (seq-difference current remove-ids #'equal)
+                                       add-ids)
+                               #'equal))))))))
 
 (defun gog-mail-archive ()
   "Archive the thread at point by removing it from the inbox."
@@ -631,12 +680,19 @@ ADD and REMOVE are lists of label IDs or names.  Return a vow."
      #'gog-report)))
 
 (defun gog-mail--read-label (thread prompt candidates)
-  "Read a label name of THREAD with PROMPT among the label IDS CANDIDATES."
+  "Read a label name of THREAD with PROMPT among the label IDs CANDIDATES."
+  (unless candidates
+    (user-error "No labels available"))
   (let* ((account (gog-mail-thread-account thread))
-         (names (mapcar (lambda (id) (gog-mail--label-name account id)) candidates))
-         (name (completing-read prompt names nil t)))
-    (or (car (rassoc name (alist-get account gog-mail--labels nil nil #'equal)))
-        name)))
+         (pairs (mapcar (lambda (id)
+                          (let ((norm (gog-mail--normalize-label-id account id)))
+                            (cons (gog-mail--label-name account norm) norm)))
+                        candidates))
+         (name (completing-read prompt (mapcar #'car pairs) nil t)))
+    (when (string-empty-p name)
+      (user-error "No label selected"))
+    (or (cdr (assoc name pairs))
+        (gog-mail--normalize-label-id account name))))
 
 (defun gog-mail-add-label ()
   "Add a label to the thread at point."
@@ -644,17 +700,21 @@ ADD and REMOVE are lists of label IDs or names.  Return a vow."
   (let* ((thread (gog-mail--current-thread))
          (account (gog-mail-thread-account thread))
          (labels (mapcar #'car (alist-get account gog-mail--labels nil nil #'equal)))
+         (current (mapcar (lambda (l) (gog-mail--normalize-label-id account l))
+                          (gog-mail-thread-labels thread)))
          (label (gog-mail--read-label
                  thread "Add label: "
-                 (seq-difference labels (gog-mail-thread-labels thread)))))
+                 (seq-difference labels current #'equal))))
     (vow-catch (gog-mail--modify-labels thread (list label) nil) #'gog-report)))
 
 (defun gog-mail-remove-label ()
   "Remove a label from the thread at point."
   (interactive nil gog-mail-search-mode gog-mail-show-mode)
   (let* ((thread (gog-mail--current-thread))
-         (label (gog-mail--read-label thread "Remove label: "
-                                      (gog-mail-thread-labels thread))))
+         (account (gog-mail-thread-account thread))
+         (current (mapcar (lambda (l) (gog-mail--normalize-label-id account l))
+                          (gog-mail-thread-labels thread)))
+         (label (gog-mail--read-label thread "Remove label: " current)))
     (vow-catch (gog-mail--modify-labels thread nil (list label)) #'gog-report)))
 
 (defun gog-mail-trash ()
@@ -669,10 +729,14 @@ ADD and REMOVE are lists of label IDs or names.  Return a vow."
         (vow-then (gog-run-read (gog-mail-thread-account thread)
                                 "gmail" "thread" "get" (gog-mail-thread-id thread))
                   (lambda (json)
-                    (apply #'gog-run (gog-mail-thread-account thread)
-                           "gmail" "trash"
-                           (mapcar (lambda (message) (alist-get 'id message))
-                                   (alist-get 'messages (alist-get 'thread json))))))
+                    (let ((ids (delq nil
+                                     (mapcar (lambda (message) (alist-get 'id message))
+                                             (alist-get 'messages (alist-get 'thread json))))))
+                      (unless ids
+                        (signal 'gog-error
+                                '("Thread has no messages to move to trash" nil empty-thread)))
+                      (apply #'gog-run (gog-mail-thread-account thread)
+                             "gmail" "trash" ids))))
         (lambda (_)
           (gog-mail--update-thread
            thread (lambda (labels) (cons "TRASH" (remove "INBOX" labels))) 'trashed)
@@ -1443,6 +1507,21 @@ draft.  The message is never sent.
     (or (car (rassoc account (and (consp gog--aliases) gog--aliases)))
         account)))
 
+(defun gog-mail--self-addresses (account)
+  "Return a vow for the known email addresses of ACCOUNT."
+  (let ((email (gog-mail--account-email account)))
+    (if (string-search "@" email)
+        (vow-resolved (list email))
+      (vow-then (gog-run-read nil "auth" "list")
+                (lambda (json)
+                  (or (seq-filter (lambda (addr)
+                                    (and (stringp addr) (string-search "@" addr)))
+                                  (append (mapcar (lambda (a) (alist-get 'email a))
+                                                  (alist-get 'accounts json))
+                                          gog-accounts))
+                      (list email)))
+                (lambda (_) (list email))))))
+
 (defun gog-mail--addresses (&rest values)
   "Return the addresses in the header VALUES as (ADDRESS . NAME) pairs.
 Nil values are skipped."
@@ -1452,26 +1531,31 @@ Nil values are skipped."
 (defun gog-mail--format-addresses (addresses)
   "Return ADDRESSES, a list of (ADDRESS . NAME), as a header value."
   (mapconcat (lambda (pair)
-               (if (and (cdr pair) (not (string-empty-p (cdr pair))))
-                   (format "%s <%s>" (cdr pair) (car pair))
-                 (car pair)))
+               (let ((name (and (cdr pair) (gog--one-line (cdr pair)))))
+                 (if (and name (not (string-empty-p name)))
+                     (format "%s <%s>"
+                             (if (string-match-p "[][()<>@,;:\\\".]" name)
+                                 (mail-quote-string name)
+                               name)
+                             (car pair))
+                   (car pair))))
              addresses ", "))
 
 (defun gog-mail-reply-headers (headers self all)
   "Return the (TO CC SUBJECT) of a reply to a message with HEADERS.
 HEADERS is the header list of the message from gog.  SELF is the
-address of the account that replies; it is left out of the
-recipients.  When ALL is non-nil, the other To and Cc recipients go
-to Cc."
+address (or list of addresses) of the account that replies; it is
+left out of the recipients.  When ALL is non-nil, the other To and
+Cc recipients go to Cc."
   (let* ((from (or (gog-mail--header headers "Reply-To")
                    (gog-mail--header headers "From")))
-         (self (downcase self))
-         (to (seq-remove (lambda (pair) (equal (downcase (car pair)) self))
-                         (gog-mail--addresses from)))
+         (self-list (mapcar #'downcase (if (listp self) self (list self))))
+         (self-p (lambda (pair) (member (downcase (car pair)) self-list)))
+         (to (seq-remove self-p (gog-mail--addresses from)))
          (to (or to (gog-mail--addresses (gog-mail--header headers "To"))))
          (cc (and all
                   (seq-remove (lambda (pair)
-                                (or (equal (downcase (car pair)) self)
+                                (or (funcall self-p pair)
                                     (assoc-string (car pair) to t)))
                               (gog-mail--addresses (gog-mail--header headers "To")
                                                    (gog-mail--header headers "Cc")))))
@@ -1542,19 +1626,25 @@ DRAFT is the plist stored in `gog-mail--draft'.  Return the buffer."
 
 (defun gog-mail--draft-header-line ()
   "Return the header line of a draft buffer."
-  (string-replace
-   "%" "%%"
-   (concat " Draft of "
-           (gog-mail--account-email (plist-get gog-mail--draft :account))
-           (cond
-            (gog-mail--saving-draft "  saving...")
-            ((buffer-modified-p) "  unsaved edits")
-            ((plist-get gog-mail--draft :saved)
-             (format-time-string "  saved %H:%M" (plist-get gog-mail--draft :saved)))
-            (t "  not saved"))
-           "   "
-           (substitute-command-keys
-            "\\`C-c C-c' save and close  \\`C-x C-s' save  \\`C-c C-k' discard"))))
+  (let ((saved-forward (and (plist-get gog-mail--draft :forward)
+                            (plist-get gog-mail--draft :draft-id))))
+    (string-replace
+     "%" "%%"
+     (concat " Draft of "
+             (gog-mail--account-email (plist-get gog-mail--draft :account))
+             (cond
+              (gog-mail--saving-draft "  saving...")
+              (saved-forward
+               (format-time-string "  saved %H:%M" (plist-get gog-mail--draft :saved)))
+              ((buffer-modified-p) "  unsaved edits")
+              ((plist-get gog-mail--draft :saved)
+               (format-time-string "  saved %H:%M" (plist-get gog-mail--draft :saved)))
+              (t "  not saved"))
+             "   "
+             (substitute-command-keys
+              (if saved-forward
+                  "saved; edit further in Gmail  \\`C-c C-k' close"
+                "\\`C-c C-c' save and close  \\`C-x C-s' save  \\`C-c C-k' discard"))))))
 
 (defun gog-mail--message-at-point ()
   "Return (ID HEADERS HANDLE) of the message at point in a thread buffer."
@@ -1598,13 +1688,16 @@ use the message at point, elsewhere use the last message."
     (vow-all (list (gog-load-aliases) (gog-mail--target-message t)))
     (lambda (values)
       (pcase-let* ((`(,thread ,id ,headers ,text) (nth 1 values))
-                   (account (gog-mail-thread-account thread))
-                   (`(,to ,cc ,subject)
-                    (gog-mail-reply-headers headers (gog-mail--account-email account) all)))
-        (gog-mail--draft-buffer
-         account to cc subject
-         (concat "\n\n" (gog-mail-quote headers text))
-         (list :reply-to id)))))
+                   (account (gog-mail-thread-account thread)))
+        (vow-then
+         (gog-mail--self-addresses account)
+         (lambda (self)
+           (pcase-let ((`(,to ,cc ,subject)
+                        (gog-mail-reply-headers headers self all)))
+             (gog-mail--draft-buffer
+              account to cc subject
+              (concat "\n\n" (gog-mail-quote headers text))
+              (list :reply-to id))))))))
    #'gog-report))
 
 (defun gog-mail-reply ()
@@ -1617,6 +1710,13 @@ use the message at point, elsewhere use the last message."
   (interactive nil gog-mail-search-mode gog-mail-show-mode)
   (gog-mail--reply t))
 
+(defun gog-mail--forward-subject (subject)
+  "Return SUBJECT prefixed with \"Fwd: \" unless it already has one."
+  (let ((case-fold-search t))
+    (if (string-match-p "\\`fwd:" subject)
+        subject
+      (concat "Fwd: " subject))))
+
 (defun gog-mail-forward ()
   "Write a forward of the message at point and save it as a draft.
 The text of the draft buffer becomes the note above the forwarded
@@ -1628,7 +1728,8 @@ message, whose attachments are kept."
                (pcase-let* ((`(,thread ,id ,headers ,_text) target)
                             (subject (or (gog-mail--header headers "Subject") "")))
                  (gog-mail--draft-buffer
-                  (gog-mail-thread-account thread) "" "" (concat "Fwd: " subject) ""
+                  (gog-mail-thread-account thread) "" ""
+                  (gog-mail--forward-subject subject) ""
                   (list :forward id)))))
    #'gog-report))
 

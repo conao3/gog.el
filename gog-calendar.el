@@ -32,6 +32,7 @@
 (require 'hl-line)
 
 (defvar org-time-was-given)
+(defvar org-read-date-final-answer)
 
 (defcustom gog-calendar-days 7
   "Number of days that the calendar buffer shows."
@@ -47,6 +48,12 @@ When nil, ask for the account each time."
 (defcustom gog-calendar-max-events 250
   "Number of events that one page of a calendar request reads."
   :type 'natnum
+  :group 'gog)
+
+(defcustom gog-calendar-timezone nil
+  "Default IANA time zone for timed events, such as \"Asia/Tokyo\".
+When nil, detect the local IANA time zone from `TZ' or `/etc/localtime'."
+  :type '(choice (const :tag "Detect local time zone" nil) string)
   :group 'gog)
 
 (defface gog-calendar-date
@@ -627,25 +634,84 @@ The week contains DATE, a Lisp time, or today."
 
 ;;; Changing events
 
+(defun gog-calendar--iana-timezone-p (zone)
+  "Return non-nil if ZONE looks like an IANA time zone identifier."
+  (and (stringp zone)
+       (string-match-p "\\`\\(?:UTC\\|GMT\\|[A-Za-z_]+/[A-Za-z0-9_+/-]+\\)\\'" zone)
+       t))
+
+(defun gog-calendar--effective-timezone ()
+  "Return the configured or detected local IANA time zone, or nil."
+  (let ((tz-env (let ((raw (getenv "TZ")))
+                  (and raw (string-trim-left raw ":")))))
+    (cond
+     ((and (stringp gog-calendar-timezone)
+           (not (string-blank-p gog-calendar-timezone)))
+      (string-trim gog-calendar-timezone))
+     ((gog-calendar--iana-timezone-p tz-env) tz-env)
+     ((when-let* (((file-readable-p "/etc/timezone"))
+                  (zone (with-temp-buffer
+                          (insert-file-contents "/etc/timezone")
+                          (string-trim (buffer-string))))
+                  ((gog-calendar--iana-timezone-p zone)))
+        zone))
+     ((when-let* (((file-exists-p "/etc/localtime"))
+                  (true (file-truename "/etc/localtime"))
+                  ((string-match "/zoneinfo/\\(.+\\)\\'" true))
+                  (zone (match-string 1 true))
+                  ((gog-calendar--iana-timezone-p zone)))
+        zone)))))
+
+(defun gog-calendar--require-calendar (event)
+  "Return the calendar ID of EVENT, or signal a user error."
+  (let ((calendar (gog-calendar-event-calendar event)))
+    (if (and (stringp calendar) (not (string-blank-p calendar)))
+        calendar
+      (user-error "The event has no calendar"))))
+
+(defun gog-calendar--validate-times (start end all-day)
+  "Validate START and END for an event (whole days when ALL-DAY is non-nil)."
+  (if all-day
+      (when (time-less-p (gog-calendar--day-start end)
+                         (gog-calendar--day-start start))
+        (user-error "End date must not be before start date"))
+    (unless (time-less-p start end)
+      (user-error "End time must be after start time"))))
+
 (defun gog-calendar--read-time (prompt &optional default date-only)
   "Read a date and an optional time with PROMPT and `org-read-date'.
 DEFAULT is a Lisp time.  When DATE-ONLY is non-nil, suggest only the
 date.  Return (TIME . ALL-DAY), with ALL-DAY non-nil when no time of
 day was given."
   (let* ((org-time-was-given nil)
-         (time (org-read-date (not date-only) t nil prompt default)))
-    (cons time (not org-time-was-given))))
+         (org-read-date-final-answer nil)
+         (time (org-read-date (not date-only) t nil prompt default))
+         (kept-default (and default
+                            (stringp org-read-date-final-answer)
+                            (string-empty-p (string-trim org-read-date-final-answer)))))
+    (cons (if kept-default default time)
+          (if kept-default (and date-only t) (not org-time-was-given)))))
 
-(defun gog-calendar-time-arguments (start end all-day)
+(defun gog-calendar-time-arguments (start end all-day &optional timezone end-timezone)
   "Return the gog arguments for an event from START to END.
 START and END are Lisp times.  When ALL-DAY is non-nil, the event
-lasts the days from the day of START through the day of END."
+lasts the days from the day of START through the day of END.
+For timed events, pass `--timezone' when TIMEZONE is given alone, or
+`--start-timezone' and `--end-timezone' when END-TIMEZONE is non-nil."
+  (gog-calendar--validate-times start end all-day)
   (if all-day
       (list "--all-day"
             "--from" (format-time-string "%F" start)
             "--to" (format-time-string "%F" (gog-calendar--add-days end 1)))
-    (list "--from" (format-time-string "%FT%T%:z" start)
-          "--to" (format-time-string "%FT%T%:z" end))))
+    (append (list "--from" (format-time-string "%FT%T%:z" start)
+                  "--to" (format-time-string "%FT%T%:z" end))
+            (cond
+             (end-timezone
+              (let ((end-tz (if (stringp end-timezone) end-timezone timezone)))
+                (append (and timezone (list "--start-timezone" timezone))
+                        (and end-tz (list "--end-timezone" end-tz)))))
+             (timezone
+              (list "--timezone" timezone))))))
 
 (defun gog-calendar--read-account ()
   "Return the account for a new event."
@@ -668,7 +734,8 @@ lasts the days from the day of START through the day of END."
 (defun gog-calendar--after-change (message)
   "Return a function that reports MESSAGE and reads the events again."
   (let ((buffer (current-buffer))
-        (revert revert-buffer-function))
+        (revert (and (derived-mode-p 'gog-calendar-mode 'gog-dashboard-mode)
+                     revert-buffer-function)))
     (lambda (_)
       (message "gog-calendar: %s" message)
       (when (and revert (buffer-live-p buffer))
@@ -683,56 +750,101 @@ empty.  The event goes to the primary calendar of ACCOUNT."
   (interactive
    (let* ((account (gog-calendar--read-account))
           (summary (read-string "Title: "))
+          (_ (when (string-blank-p summary)
+               (user-error "Event title cannot be empty")))
           (start (gog-calendar--read-time "Start: "))
           (end (gog-calendar--read-time
                 "End: " (if (cdr start)
                             (car start)
                           (time-add (car start) 3600))
                 (cdr start)))
+          (_ (gog-calendar--validate-times (car start) (car end) (cdr start)))
           (location (read-string "Location: ")))
      (list account summary (car start) (car end) (cdr start) location))
    gog-calendar-mode)
-  (vow-catch
-   (vow-then (apply #'gog-run account "calendar" "create" "primary"
-                    "--summary" summary
-                    (append (gog-calendar-time-arguments start end all-day)
-                            (and (not (string-empty-p location))
-                                 (list "--location" location))))
-             (gog-calendar--after-change (format "created \"%s\"" summary)))
-   #'gog-report))
+  (when (string-blank-p summary)
+    (user-error "Event title cannot be empty"))
+  (gog-calendar--validate-times start end all-day)
+  (let ((tz (and (not all-day) (gog-calendar--effective-timezone))))
+    (vow-catch
+     (vow-then (apply #'gog-run account "calendar" "create" "primary"
+                      "--summary" summary
+                      (append (gog-calendar-time-arguments start end all-day tz)
+                              (and (not (string-empty-p location))
+                                   (list "--location" location))))
+               (gog-calendar--after-change (format "created \"%s\"" summary)))
+     #'gog-report)))
 
 (defun gog-calendar-edit-event ()
   "Change the title, time or location of the event at point."
   (interactive nil gog-calendar-mode)
   (let* ((event (gog-calendar--event-at-point))
-         (summary (read-string "Title: " (gog-calendar-event-summary event)))
-         (start (gog-calendar--read-time "Start: " (gog-calendar-event-start event)
-                                         (gog-calendar-event-all-day event)))
+         (calendar (gog-calendar--require-calendar event))
+         (old-summary (gog-calendar-event-summary event))
+         (old-all-day (and (gog-calendar-event-all-day event) t))
+         (old-start (gog-calendar-event-start event))
+         (old-end (if old-all-day
+                      (gog-calendar--add-days (gog-calendar-event-end event) -1)
+                    (gog-calendar-event-end event)))
+         (old-location (or (gog-calendar-event-location event) ""))
+         (summary (read-string "Title: " old-summary))
+         (_ (when (string-blank-p summary)
+              (user-error "Event title cannot be empty")))
+         (start (gog-calendar--read-time "Start: " old-start old-all-day))
+         (new-all-day (and (cdr start) t))
          (end (gog-calendar--read-time
-               "End: " (if (gog-calendar-event-all-day event)
-                           (gog-calendar--add-days (gog-calendar-event-end event) -1)
-                         (gog-calendar-event-end event))
-               (cdr start)))
-         (location (read-string "Location: " (gog-calendar-event-location event))))
-    (vow-catch
-     (vow-then (apply #'gog-run (gog-calendar-event-account event)
-                      "calendar" "update"
-                      (gog-calendar-event-calendar event) (gog-calendar-event-id event)
-                      "--summary" summary
-                      "--location" location
-                      (gog-calendar-time-arguments (car start) (car end) (cdr start)))
-               (gog-calendar--after-change (format "changed \"%s\"" summary)))
-     #'gog-report)))
+               "End: "
+               (cond
+                ((eq new-all-day old-all-day) old-end)
+                (new-all-day (car start))
+                (t (time-add (car start) 3600)))
+               new-all-day))
+         (_ (gog-calendar--validate-times (car start) (car end) new-all-day))
+         (location (read-string "Location: " (gog-calendar-event-location event)))
+         (time-changed
+          (or (not (eq new-all-day old-all-day))
+              (if new-all-day
+                  (not (and (time-equal-p (gog-calendar--day-start (car start))
+                                          (gog-calendar--day-start old-start))
+                            (time-equal-p (gog-calendar--day-start (car end))
+                                          (gog-calendar--day-start old-end))))
+                (not (and (time-equal-p (car start) old-start)
+                          (time-equal-p (car end) old-end))))))
+         (json (gog-calendar-event-json event))
+         (local-tz (gog-calendar--effective-timezone))
+         (start-tz (or (alist-get 'timeZone (alist-get 'start json)) local-tz))
+         (end-tz (or (alist-get 'timeZone (alist-get 'end json)) start-tz local-tz))
+         (changes
+          (append (and (not (equal summary old-summary))
+                       (list "--summary" summary))
+                  (and (not (equal location old-location))
+                       (list "--location" location))
+                  (and time-changed
+                       (gog-calendar-time-arguments
+                        (car start) (car end) new-all-day
+                        start-tz (or end-tz t))))))
+    (if (null changes)
+        (progn
+          (message "gog-calendar: no changes")
+          (vow-resolved nil))
+      (vow-catch
+       (vow-then (apply #'gog-run (gog-calendar-event-account event)
+                        "calendar" "update"
+                        calendar (gog-calendar-event-id event)
+                        changes)
+                 (gog-calendar--after-change (format "changed \"%s\"" summary)))
+       #'gog-report))))
 
 (defun gog-calendar-delete-event ()
   "Delete the event at point."
   (interactive nil gog-calendar-mode)
-  (let ((event (gog-calendar--event-at-point)))
+  (let* ((event (gog-calendar--event-at-point))
+         (calendar (gog-calendar--require-calendar event)))
     (when (y-or-n-p (format "Delete \"%s\"? " (gog-calendar-event-summary event)))
       (vow-catch
        (vow-then (gog-run (gog-calendar-event-account event)
                           "calendar" "delete"
-                          (gog-calendar-event-calendar event) (gog-calendar-event-id event)
+                          calendar (gog-calendar-event-id event)
                           "--force")
                  (gog-calendar--after-change
                   (format "deleted \"%s\"" (gog-calendar-event-summary event))))
@@ -741,13 +853,19 @@ empty.  The event goes to the primary calendar of ACCOUNT."
 (defun gog-calendar-respond (status)
   "Answer the invitation of the event at point with STATUS.
 STATUS is \"accepted\", \"declined\" or \"tentative\"."
-  (interactive (list (completing-read "Response: " '("accepted" "declined" "tentative") nil t))
-               gog-calendar-mode)
-  (let ((event (gog-calendar--event-at-point)))
+  (interactive
+   (progn
+     (gog-calendar--require-calendar (gog-calendar--event-at-point))
+     (list (completing-read "Response: " '("accepted" "declined" "tentative") nil t)))
+   gog-calendar-mode)
+  (let* ((event (gog-calendar--event-at-point))
+         (calendar (gog-calendar--require-calendar event)))
+    (when (string-blank-p status)
+      (user-error "Response status cannot be empty"))
     (vow-catch
      (vow-then (gog-run (gog-calendar-event-account event)
                         "calendar" "respond"
-                        (gog-calendar-event-calendar event) (gog-calendar-event-id event)
+                        calendar (gog-calendar-event-id event)
                         "--status" status)
                (gog-calendar--after-change
                 (format "%s \"%s\"" status (gog-calendar-event-summary event))))

@@ -74,7 +74,13 @@ case "$1 $2 $3" in
       slow@example.com) exec sleep 2 ;;
     esac
     ;;
-  "gmail thread get") cat "$here/fixtures/thread.json" ;;
+  "gmail thread get")
+    if [ -f "$dir/empty-thread-get" ]; then
+      echo '{"thread":{"id":"t-1","messages":[]}}'
+    else
+      cat "$here/fixtures/thread.json"
+    fi
+    ;;
   "gmail url "*)
     case "$account" in
       you@example.com) echo '{"urls":[{"url":"https://mail.example.com/threads/t-1"}]}' ;;

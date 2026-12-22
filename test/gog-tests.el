@@ -962,4 +962,199 @@
                   (setq quit-flag nil))))
             '(quit nil))))
 
+(cort-deftest gog-mail/label-normalization-and-comma
+  '((:equal (gog-tests--with-fake dir
+              (let ((buffer (gog-tests--search '("you@example.com")))
+                    offered)
+                (unwind-protect
+                    (with-current-buffer buffer
+                      (goto-char (point-min))
+                      (forward-line 1)
+                      (let* ((thread (gog-mail--current-thread))
+                             (initial (gog-mail--visible-labels thread)))
+                        (cl-letf (((symbol-function 'completing-read)
+                                   (lambda (_prompt collection &rest _)
+                                     (setq offered collection)
+                                     "Tax, 2026")))
+                          (vow-wait (gog-mail-add-label) 10))
+                        (let ((after-add (gog-mail--visible-labels thread))
+                              (add-call (car (last (gog-tests--calls dir)))))
+                          (cl-letf (((symbol-function 'completing-read)
+                                     (lambda (&rest _) "Projects")))
+                            (vow-wait (gog-mail-remove-label) 10))
+                          (list initial
+                                (not (null (member "Projects" offered)))
+                                (not (null (member "Tax, 2026" offered)))
+                                after-add
+                                add-call
+                                (gog-mail--visible-labels thread)
+                                (car (last (gog-tests--calls dir)))))))
+                  (kill-buffer buffer))))
+            '("Projects" nil t "Projects Tax, 2026"
+              "--gmail-no-send --json --no-input --account you@example.com gmail labels modify t-3 --add Label_2"
+              "Tax, 2026"
+              "--gmail-no-send --json --no-input --account you@example.com gmail labels modify t-3 --remove Label_1"))))
+
+(cort-deftest gog-mail/trash-empty-thread
+  '((:equal (gog-tests--with-fake dir
+              (let ((buffer (gog-tests--search '("you@example.com")))
+                    reports)
+                (unwind-protect
+                    (with-current-buffer buffer
+                      (write-region "" nil (expand-file-name "empty-thread-get" dir) nil 'silent)
+                      (goto-char (point-min))
+                      (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t))
+                                ((symbol-function 'gog-report)
+                                 (lambda (reason) (push reason reports))))
+                        (vow-wait (gog-mail-trash) 10))
+                      (list (gog-mail-thread-state (car gog-mail--threads))
+                            (seq-some (lambda (c) (string-search "gmail trash" c))
+                                      (gog-tests--calls dir))
+                            (car (car reports))))
+                  (kill-buffer buffer))))
+            '(nil nil gog-error))))
+
+(cort-deftest gog-mail/reply-special-names-and-forward
+  '((:equal (let* ((headers '(((name . "From") (value . "\"Yamada, Taro\" <taro@example.com>"))
+                              ((name . "To") (value . "you@example.com, \"Team (Dev)\" <dev@example.org>"))
+                              ((name . "Subject") (value . "Report"))))
+                   (reply (gog-mail-reply-headers headers "you@example.com" t)))
+              (list (gog-mail-parse-addresses (nth 0 reply))
+                    (gog-mail-parse-addresses (nth 1 reply))))
+            '((("taro@example.com" . "Yamada, Taro"))
+              (("dev@example.org" . "Team (Dev)"))))
+    (:equal (gog-tests--with-fake dir
+              (save-window-excursion
+                (write-region "" nil (expand-file-name "fail-alias-list" dir) nil 'silent)
+                (with-temp-buffer
+                  (gog-mail-show-mode)
+                  (setq gog-mail--thread (gog-mail-thread-create :account "me" :id "t-1" :subject "Lunch"))
+                  (vow-wait (gog-mail-reply-all) 10))
+                (let ((draft (get-buffer "*gog-draft: me*")))
+                  (unwind-protect
+                      (with-current-buffer draft
+                        (save-excursion
+                          (save-restriction
+                            (message-narrow-to-headers)
+                            (message-fetch-field "Cc"))))
+                    (when (buffer-live-p draft)
+                      (with-current-buffer draft (set-buffer-modified-p nil))
+                      (kill-buffer draft))))))
+            "team@example.org")
+    (:equal (gog-tests--with-fake dir
+              (save-window-excursion
+                (let (draft)
+                  (unwind-protect
+                      (progn
+                        (with-temp-buffer
+                          (gog-mail-show-mode)
+                          (setq gog-mail--thread
+                                (gog-mail-thread-create :account "you@example.com" :id "t-1" :subject "Fwd: Lunch")
+                                gog-mail--messages
+                                (list (list "m-2"
+                                            '(((name . "Subject") (value . "Fwd: Lunch")))
+                                            nil 1 nil "")))
+                          (let ((inhibit-read-only t)) (insert "msg\n"))
+                          (goto-char (point-min))
+                          (vow-wait (gog-mail-forward) 10))
+                        (setq draft (car (seq-filter (lambda (b)
+                                                       (string-prefix-p "*gog-draft:" (buffer-name b)))
+                                                     (buffer-list))))
+                        (with-current-buffer draft
+                          (goto-char (point-min))
+                          (end-of-line)
+                          (insert "friend@example.com")
+                          (let ((subj (save-excursion
+                                        (save-restriction
+                                          (message-narrow-to-headers)
+                                          (message-fetch-field "Subject")))))
+                            (vow-wait (gog-mail-save-draft-and-continue) 10)
+                            (let ((hline (gog-mail--draft-header-line)))
+                              (list subj
+                                    (not (null (string-search "Gmail" hline)))
+                                    (string-search "C-x C-s" hline))))))
+                    (when (and draft (buffer-live-p draft))
+                      (with-current-buffer draft (set-buffer-modified-p nil))
+                      (kill-buffer draft))))))
+            '("Fwd: Lunch" t nil))))
+
+(cort-deftest gog-calendar/validation-partial-edit-and-timezone
+  '((:equal (gog-tests--with-fake dir
+              (gog-tests--in-toronto
+                (let ((t1 (encode-time '(0 0 14 27 11 2026 nil -1 nil)))
+                      (t2 (encode-time '(0 0 13 27 11 2026 nil -1 nil)))
+                      (d1 (gog-calendar--parse-date "2026-11-28"))
+                      (d2 (gog-calendar--parse-date "2026-11-27")))
+                  (list
+                   (car (condition-case err
+                            (gog-calendar-create-event "you@example.com" "Meet" t1 t2 nil "")
+                          (user-error err)))
+                   (car (condition-case err
+                            (gog-calendar-create-event "you@example.com" "Meet" t1 t1 nil "")
+                          (user-error err)))
+                   (car (condition-case err
+                            (gog-calendar-create-event "you@example.com" "Trip" d1 d2 t "")
+                          (user-error err)))
+                   (car (condition-case err
+                            (gog-calendar-create-event "you@example.com" "   " d2 d1 t "")
+                          (user-error err)))
+                   (gog-tests--calls dir)))))
+            '(user-error user-error user-error user-error nil))
+    (:equal (gog-tests--with-fake dir
+              (gog-tests--in-toronto
+                (let ((t1 (encode-time '(0 0 14 27 11 2026 nil -1 nil)))
+                      (t2 (encode-time '(0 0 15 27 11 2026 nil -1 nil)))
+                      (d1 (gog-calendar--parse-date "2026-11-27")))
+                  (vow-wait (gog-calendar-create-event "you@example.com" "Timed" t1 t2 nil "") 10)
+                  (vow-wait (gog-calendar-create-event "you@example.com" "AllDay" d1 d1 t "") 10)
+                  (gog-tests--calls dir))))
+            '("--gmail-no-send --json --no-input --account you@example.com calendar create primary --summary Timed --from 2026-11-27T14:00:00-05:00 --to 2026-11-27T15:00:00-05:00 --timezone America/Toronto"
+              "--gmail-no-send --json --no-input --account you@example.com calendar create primary --summary AllDay --all-day --from 2026-11-27 --to 2026-11-28"))
+    (:equal (gog-tests--with-fake dir
+              (gog-tests--in-toronto
+                (let* ((org-read-date-popup-calendar nil)
+                       (event (gog-calendar--event-from-json
+                               "you@example.com"
+                               '((id . "e-2")
+                                 (calendarId . "you@example.com")
+                                 (summary . "Design review")
+                                 (location . "Room 1")
+                                 (start (dateTime . "2026-11-27T14:00:00-05:00")
+                                        (timeZone . "Europe/Rome"))
+                                 (end (dateTime . "2026-11-27T15:00:00-05:00")
+                                      (timeZone . "America/New_York"))))))
+                  (with-temp-buffer
+                    (gog-calendar-mode)
+                    (setq-local revert-buffer-function #'ignore)
+                    (let ((inhibit-read-only t))
+                      (insert (propertize "event\n" 'gog-calendar-event event)))
+                    (goto-char (point-min))
+                    (let ((answers '("Design review" "" "" "Room 1")))
+                      (cl-letf (((symbol-function 'read-string)
+                                 (lambda (&rest _) (pop answers))))
+                        (vow-wait (gog-calendar-edit-event) 10)))
+                    (let ((answers '("Updated review" "" "" "Room 1")))
+                      (cl-letf (((symbol-function 'read-string)
+                                 (lambda (&rest _) (pop answers))))
+                        (vow-wait (gog-calendar-edit-event) 10)))
+                    (let ((answers '("Updated review" "2026-11-27 16:00" "2026-11-27 17:00" "Room 1")))
+                      (cl-letf (((symbol-function 'read-string)
+                                 (lambda (&rest _) (pop answers))))
+                        (vow-wait (gog-calendar-edit-event) 10)))
+                    (gog-tests--calls dir)))))
+            '("--gmail-no-send --json --no-input --account you@example.com calendar update you@example.com e-2 --summary Updated review"
+              "--gmail-no-send --json --no-input --account you@example.com calendar update you@example.com e-2 --summary Updated review --from 2026-11-27T16:00:00-05:00 --to 2026-11-27T17:00:00-05:00 --start-timezone Europe/Rome --end-timezone America/New_York"))
+    (:equal (with-temp-buffer
+              (gog-calendar-mode)
+              (let ((inhibit-read-only t))
+                (insert (propertize "event\n" 'gog-calendar-event
+                                    (gog-calendar-event-create :id "e-no-cal" :summary "Orphan"))))
+              (goto-char (point-min))
+              (cl-letf (((symbol-function 'y-or-n-p)
+                         (lambda (_) (error "Prompted before checking calendar"))))
+                (list (car (condition-case err (gog-calendar-delete-event) (user-error err)))
+                      (car (condition-case err (gog-calendar-edit-event) (user-error err)))
+                      (car (condition-case err (gog-calendar-respond "accepted") (user-error err))))))
+            '(user-error user-error user-error))))
+
 ;;; gog-tests.el ends here
