@@ -102,11 +102,11 @@ Each message starts with a heading line (sender and date).  Read messages are fo
 
 =r= (reply), =R= (reply to all), =f= (forward) and =c= (new message) open a =message-mode= buffer with =gog-mail-draft-mode=.  Sending commands are disabled and remapped to draft saving.  The header line shows the account and whether the draft is saved.
 
-| Key                     | Command                                |
-|-------------------------+----------------------------------------|
-| =C-c C-c= / =C-c C-s=   | Save as a Gmail draft and close        |
-| =C-x C-s= / =C-c C-d=   | Save as a Gmail draft and keep editing |
-| =C-c C-k=               | Discard                                |
+| Key                             | Command                                |
+|---------------------------------+----------------------------------------|
+| =C-c C-c= / =C-c C-s= / =C-c C-d= | Save as a Gmail draft and close        |
+| =C-x C-s=                       | Save as a Gmail draft and keep editing |
+| =C-c C-k=                       | Discard                                |
 
 Saving again updates the same draft.  Closing an unsaved draft asks for confirmation, and if gog cannot confirm a save, the buffer stays open.  A reply quotes the message with =message-citation-line-format= and keeps the thread; a forward keeps the attachments of the original and puts the text of the buffer above it.  Edit a saved forward in Gmail so its attachments are preserved.
 
@@ -122,7 +122,7 @@ Saving again updates the same draft.  Closing an unsaved draft asks for confirma
 | =.=           | Today                                              |
 | =j=           | Go to a date                                       |
 | =RET=         | Show the details of the event                      |
-| =c= / =C-u c= | Create an event (with =C-u=, choose the account)   |
+| =c=           | Create an event                                    |
 | =e=           | Change the title, time or location                 |
 | =d=           | Delete the event                                   |
 | =R=           | Answer the invitation                              |

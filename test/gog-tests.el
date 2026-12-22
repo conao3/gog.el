@@ -1638,7 +1638,9 @@
   (let ((deadline (+ (float-time) 10.0)))
     (while (and (< (float-time) deadline)
                 (not (funcall predicate)))
-      (accept-process-output nil 0.01))))
+      (accept-process-output nil 0.01))
+    (unless (funcall predicate)
+      (error "Timed out waiting for condition"))))
 
 (cort-deftest gog/bookmarks
   '((:equal (gog-tests--with-fake dir
@@ -1649,14 +1651,14 @@
                       (progn
                         (setq b-search (gog-mail "is:starred"))
                         (gog-tests--wait-until
-                         (lambda () (null (buffer-local-value 'mode-line-process b-search))))
+                         (lambda () (not (buffer-local-value 'gog-mail--loading b-search))))
                         (with-current-buffer b-search
                           (setq rec-search (funcall bookmark-make-record-function)))
                         (kill-buffer b-search)
                         (gog-mail-bookmark-jump (cons "bm-mail" (cdr rec-search)))
                         (setq b-search (current-buffer))
                         (gog-tests--wait-until
-                         (lambda () (null (buffer-local-value 'mode-line-process b-search))))
+                         (lambda () (not (buffer-local-value 'gog-mail--loading b-search))))
 
                         (setq b-show (gog-mail-show-thread
                                       (gog-mail-thread-create :account "you@example.com"
@@ -1673,25 +1675,25 @@
 
                         (setq b-cal (gog-calendar))
                         (gog-tests--wait-until
-                         (lambda () (null (buffer-local-value 'mode-line-process b-cal))))
+                         (lambda () (not (buffer-local-value 'gog-calendar--loading b-cal))))
                         (with-current-buffer b-cal
                           (setq rec-cal (funcall bookmark-make-record-function)))
                         (kill-buffer b-cal)
                         (gog-calendar-bookmark-jump (cons "bm-cal" (cdr rec-cal)))
                         (setq b-cal (current-buffer))
                         (gog-tests--wait-until
-                         (lambda () (null (buffer-local-value 'mode-line-process b-cal))))
+                         (lambda () (not (buffer-local-value 'gog-calendar--loading b-cal))))
 
                         (setq b-dash (gog-dashboard))
                         (gog-tests--wait-until
-                         (lambda () (null (buffer-local-value 'mode-line-process b-dash))))
+                         (lambda () (not (buffer-local-value 'gog-dashboard--loading b-dash))))
                         (with-current-buffer b-dash
                           (setq rec-dash (funcall bookmark-make-record-function)))
                         (kill-buffer b-dash)
                         (gog-dashboard-bookmark-jump (cons "bm-dash" (cdr rec-dash)))
                         (setq b-dash (current-buffer))
                         (gog-tests--wait-until
-                         (lambda () (null (buffer-local-value 'mode-line-process b-dash))))
+                         (lambda () (not (buffer-local-value 'gog-dashboard--loading b-dash))))
 
                         (list (with-current-buffer b-search
                                 (list major-mode gog-mail--query (> (length gog-mail--threads) 0)))
@@ -1858,7 +1860,7 @@
     (("gmail" "url") "--json")
     (("gmail" "raw") "--format")
     (("gmail" "drafts" "create") "--to" "--cc" "--bcc" "--subject" "--body-file" "--reply-to-message-id")
-    (("gmail" "drafts" "update") "--to" "--cc" "--bcc" "--subject" "--body-file")
+    (("gmail" "drafts" "update") "--to" "--cc" "--bcc" "--subject" "--body-file" "--reply-to-message-id")
     (("gmail" "drafts" "forward") "--to" "--cc" "--bcc" "--note-file")
     (("calendar" "calendars") "--json")
     (("calendar" "events") "--from" "--to" "--max" "--all-pages")
