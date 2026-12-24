@@ -1,0 +1,1 @@
+{"event": {"id": "s-1", "summary": "Standup", "start": {"dateTime": "2026-10-05T10:00:00-04:00", "timeZone": "America/Toronto"}, "end": {"dateTime": "2026-10-05T10:30:00-04:00", "timeZone": "America/Toronto"}, "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=MO"], "status": "confirmed"}}

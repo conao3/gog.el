@@ -79,9 +79,10 @@
   "-" #'gog-mail-remove-label
   "d" #'gog-dashboard-delete
   "r" #'gog-mail-reply
-  "R" #'gog-mail-reply-all
+  "R" #'gog-dashboard-reply-all-or-respond
   "f" #'gog-mail-forward
-  "c" #'gog-mail-compose
+  "c" #'gog-dashboard-compose-or-create
+  "e" #'gog-calendar-edit-event
   "o" #'gog-dashboard-browse
   "W" #'gog-dashboard-copy-link
   "m" #'gog-mail
@@ -341,6 +342,20 @@
   (if (get-text-property (point) 'gog-calendar-event)
       (gog-calendar-delete-event)
     (gog-mail-trash)))
+
+(defun gog-dashboard-reply-all-or-respond ()
+  "Reply to all on a thread line, or answer the invitation on an event line."
+  (interactive nil gog-dashboard-mode)
+  (call-interactively (if (get-text-property (point) 'gog-calendar-event)
+                          #'gog-calendar-respond
+                        #'gog-mail-reply-all)))
+
+(defun gog-dashboard-compose-or-create ()
+  "Create an event on an event line, or write a new message elsewhere."
+  (interactive nil gog-dashboard-mode)
+  (call-interactively (if (get-text-property (point) 'gog-calendar-event)
+                          #'gog-calendar-create-event
+                        #'gog-mail-compose)))
 
 (defun gog-dashboard-browse ()
   "Open the thread or event at point in a web browser."

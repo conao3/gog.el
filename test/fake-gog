@@ -150,7 +150,8 @@ case "$1 $2 $3" in
     echo '{"draftId":"r-fwd","message":{"id":"m-fwd","threadId":"t-1"}}'
     ;;
   "calendar events "*) cat "$here/fixtures/events.json" ;;
-  "calendar calendars "*) echo '{"calendars":[{"id":"you@example.com","summary":"Personal"},{"id":"holidays@example.com","summary":"Holidays"}]}' ;;
+  "calendar calendars "*) echo '{"calendars":[{"id":"you@example.com","summary":"Personal","accessRole":"owner"},{"id":"holidays@example.com","summary":"Holidays","accessRole":"reader"}]}' ;;
+  "calendar event "*) cat "$here/fixtures/event-series.json" ;;
   "calendar create "* | "calendar update "* | "calendar delete "* | "calendar respond "*)
     if [ -f "$dir/mutate-exit-1" ]; then
       echo 'Backend write error' >&2

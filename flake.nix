@@ -64,7 +64,7 @@
           };
           pkg = emacs.pkgs.trivialBuild {
             pname = "gog";
-            version = "0.0.1";
+            version = "0.1.0";
             src = elispSrc ./.;
             packageRequires = [ vow ];
           };
