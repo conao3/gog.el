@@ -26,7 +26,7 @@
 ;;; Code:
 
 (require 'gog)
-(require 'gog-mail)
+(require 'gog-mail-core)
 (require 'mm-decode)
 (require 'mail-parse)
 (require 'rfc2047)
@@ -34,10 +34,16 @@
 (require 'message)
 
 (declare-function bookmark-prop-get "bookmark" (bookmark prop))
-(declare-function gog-mail-reply "gog-mail-draft")
-(declare-function gog-mail-reply-all "gog-mail-draft")
-(declare-function gog-mail-forward "gog-mail-draft")
-(declare-function gog-mail-compose "gog-mail-draft")
+
+;; The keymap runs these commands, so load their files on first use.
+(autoload 'gog-mail-reply "gog-mail-draft"
+  "Write a reply to the message at point and save it as a draft." t)
+(autoload 'gog-mail-reply-all "gog-mail-draft"
+  "Write a reply to every recipient of the message at point as a draft." t)
+(autoload 'gog-mail-forward "gog-mail-draft"
+  "Write a forward of the message at point and save it as a draft." t)
+(autoload 'gog-mail-compose "gog-mail-draft"
+  "Write a new message from ACCOUNT and save it as a draft." t)
 
 (defcustom gog-mail-mark-read-on-open t
   "Non-nil means opening a thread marks it as read."

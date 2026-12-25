@@ -1641,6 +1641,96 @@
                   (list code (read (buffer-string))))))
             '(0 ((nil nil nil) (t t t t t) (t t t t))))))
 
+(defconst gog-tests--mail-features
+  '(gog-mail-core gog-mail-search gog-mail-show gog-mail-draft gog-mail)
+  "The features of the mail files.")
+
+(defun gog-tests--require-graph ()
+  "Return the top-level `require' forms between the files of the package.
+The value is an alist of (FEATURE . REQUIRED-FEATURES)."
+  (let* ((root (expand-file-name ".." gog-tests--directory))
+         (features (mapcar (lambda (file) (intern (file-name-base file)))
+                           (seq-remove
+                            (lambda (file) (string-suffix-p "-autoloads.el" file))
+                            (directory-files root nil "\\`gog.*\\.el\\'")))))
+    (mapcar
+     (lambda (feature)
+       (with-temp-buffer
+         (insert-file-contents (expand-file-name (format "%s.el" feature) root))
+         (let (required)
+           (condition-case nil
+               (while t
+                 (pcase (read (current-buffer))
+                   (`(require ',(and name (guard (memq name features))) . ,_)
+                    (push name required))))
+             (end-of-file nil))
+           (cons feature (nreverse required)))))
+     features)))
+
+(defun gog-tests--cyclic-features (graph)
+  "Return the features of GRAPH that are in a cycle or require one."
+  (let ((ready t))
+    (while ready
+      (setq ready (seq-filter (lambda (entry)
+                                (not (seq-some (lambda (name) (assq name graph))
+                                               (cdr entry))))
+                              graph))
+      (setq graph (seq-difference graph ready #'eq)))
+    (mapcar #'car graph)))
+
+(defun gog-tests--require-alone (feature)
+  "Require FEATURE in a new Emacs and return what it loads.
+The value is (EXIT-CODE (LOADED UNBOUND UNRESOLVED)).  LOADED is the
+list of mail features after the `require', UNBOUND the gog commands in
+the search and thread keymaps that are not defined, and UNRESOLVED those
+whose autoload fails to define them."
+  (let ((root (expand-file-name ".." gog-tests--directory))
+        (emacs-bin (expand-file-name invocation-name invocation-directory))
+        (expr (prin1-to-string
+               `(prin1
+                 (condition-case err
+                     (progn
+                       (require ',feature)
+                       (let ((loaded (seq-filter #'featurep ',gog-tests--mail-features))
+                             (commands nil))
+                         (dolist (map '(gog-mail-search-mode-map gog-mail-show-mode-map))
+                           (when (boundp map)
+                             (map-keymap (lambda (_ command)
+                                           (when (and command (symbolp command)
+                                                      (string-prefix-p "gog-" (symbol-name command)))
+                                             (push command commands)))
+                                         (symbol-value map))))
+                         (list loaded
+                               (seq-remove #'commandp commands)
+                               (seq-filter
+                                (lambda (command)
+                                  (autoload-do-load (symbol-function command) command)
+                                  (autoloadp (symbol-function command)))
+                                (seq-filter #'commandp commands)))))
+                   (error (list 'error err)))))))
+    (with-temp-buffer
+      (let ((code (call-process emacs-bin nil '(t nil) nil
+                                "-Q" "--batch" "-L" root "--eval" expr)))
+        (list code (read (buffer-string)))))))
+
+(cort-deftest gog/require-graph
+  '((:equal (let ((graph (gog-tests--require-graph)))
+              (mapcar (lambda (feature) (assq feature graph)) gog-tests--mail-features))
+            '((gog-mail-core gog)
+              (gog-mail-search gog gog-mail-core)
+              (gog-mail-show gog gog-mail-core)
+              (gog-mail-draft gog gog-mail-core gog-mail-show)
+              (gog-mail gog-mail-core gog-mail-search gog-mail-show gog-mail-draft)))
+    (:equal (gog-tests--cyclic-features (gog-tests--require-graph)) nil)
+    (:equal (gog-tests--cyclic-features '((a) (b a c) (c b) (d a))) '(b c))
+    (:equal (mapcar #'gog-tests--require-alone gog-tests--mail-features)
+            '((0 ((gog-mail-core) nil nil))
+              (0 ((gog-mail-core gog-mail-search) nil nil))
+              (0 ((gog-mail-core gog-mail-show) nil nil))
+              (0 ((gog-mail-core gog-mail-show gog-mail-draft) nil nil))
+              (0 ((gog-mail-core gog-mail-search gog-mail-show gog-mail-draft gog-mail)
+                  nil nil))))))
+
 (defun gog-tests--wait-until (predicate)
   "Spin event loop up to 10 seconds until PREDICATE returns non-nil."
   (let ((deadline (+ (float-time) 10.0)))

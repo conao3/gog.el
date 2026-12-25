@@ -26,16 +26,23 @@
 ;;; Code:
 
 (require 'gog)
-(require 'gog-mail)
+(require 'gog-mail-core)
 (require 'tabulated-list)
 (require 'hl-line)
 
 (declare-function bookmark-prop-get "bookmark" (bookmark prop))
-(declare-function gog-mail-search-show-thread "gog-mail-show")
-(declare-function gog-mail-reply "gog-mail-draft")
-(declare-function gog-mail-reply-all "gog-mail-draft")
-(declare-function gog-mail-forward "gog-mail-draft")
-(declare-function gog-mail-compose "gog-mail-draft")
+
+;; The keymap runs these commands, so load their files on first use.
+(autoload 'gog-mail-search-show-thread "gog-mail-show"
+  "Show the messages of the thread at point." t)
+(autoload 'gog-mail-reply "gog-mail-draft"
+  "Write a reply to the message at point and save it as a draft." t)
+(autoload 'gog-mail-reply-all "gog-mail-draft"
+  "Write a reply to every recipient of the message at point as a draft." t)
+(autoload 'gog-mail-forward "gog-mail-draft"
+  "Write a forward of the message at point and save it as a draft." t)
+(autoload 'gog-mail-compose "gog-mail-draft"
+  "Write a new message from ACCOUNT and save it as a draft." t)
 
 (defcustom gog-mail-search-max 50
   "Number of threads that one search reads from each account."
@@ -58,9 +65,6 @@ QUERY uses the Gmail search syntax."
 
 (defvar-local gog-mail--query nil
   "The Gmail query of the search buffer.")
-
-(defvar-local gog-mail--accounts nil
-  "The accounts that the search buffer reads.")
 
 (defvar-local gog-mail--tokens nil
   "Alist of (ACCOUNT . NEXT-PAGE-TOKEN) of the search buffer.")

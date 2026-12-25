@@ -27,7 +27,7 @@
 ;;; Code:
 
 (require 'gog)
-(require 'gog-mail)
+(require 'gog-mail-core)
 (require 'gog-mail-show)
 (require 'mail-utils)
 (require 'mm-decode)

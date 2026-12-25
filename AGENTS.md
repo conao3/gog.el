@@ -5,7 +5,8 @@
 ## Layout
 
 - `gog.el`: running `gog` (`gog-run`, `gog-run-read`, `gog-run-all`), FIFO concurrency bounding (`gog-process-max`), timeouts (`gog-process-timeout`), account discovery, alias/label/calendar cache reset (`gog-clear-caches`), error parsing, URL validation, and public `autoload` declarations.
-- `gog-mail.el`: `gog-mail-thread` structs, labels, list helpers shared with the dashboard, and thread mutations. It requires the three files below after its `provide`, so `(require 'gog-mail)` loads every mail feature.
+- `gog-mail.el`: requires the four files below, so `(require 'gog-mail)` loads every mail feature.
+- `gog-mail-core.el`: `gog-mail-thread` structs, labels, list helpers shared with the dashboard, and thread mutations. It requires only `gog` among the files of this package.
 - `gog-mail-search.el`: the search buffer (`gog-mail-search-mode`).
 - `gog-mail-show.el`: the thread buffer (`gog-mail-show-mode`, `gog-mail-message` structs), MIME rendering, and on-demand body loading (`gog-mail--load-body`).
 - `gog-mail-draft.el`: the draft buffer (`gog-mail-draft-mode` on `message-mode`).
@@ -42,6 +43,7 @@ For GUI verification, launch Emacs on an isolated headless desktop (such as `sel
 
 ## Conventions
 
+- `require` forms between the files of this package never form a cycle (`gog/require-graph`), so every feature loads on its own. A file that binds a command of a file it does not require declares it with `autoload`.
 - Prefix public symbols with `gog-` and private symbols with `gog--` (`gog-mail--`, `gog-calendar--`, `gog-dashboard--`). Keep docstring first lines within 74 characters in imperative mood.
 - Every CLI call passes `--gmail-no-send --json --no-input` via `gog--arguments`. `gog--process` enforces `gog-process-max` with a FIFO queue; timeouts start only when a process actually spawns.
 - Exit code `3` means empty results ONLY for read-only commands routed through `gog-run-read` / `gog-run-all` (`auth list`, `auth alias list`, `gmail search`, `gmail labels list`, `gmail thread get`, `gmail url`, `calendar calendars`, `calendar events`). `calendar event`, which reads the series before a change, and mutating commands use `gog-run`, which treats exit code `3` as a `gog-error` so UI state never advances on a failed write.
