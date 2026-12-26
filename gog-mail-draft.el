@@ -374,20 +374,7 @@ message, whose attachments are kept."
 
 (defun gog-mail--read-account ()
   "Read an account for a new draft."
-  (let* ((known (and (local-variable-p 'gog-mail--accounts) gog-mail--accounts))
-         (accounts (gog--wait-cancellable
-                    (lambda ()
-                      (vow-then (gog-load-aliases)
-                                (lambda (_)
-                                  (if known
-                                      (vow-resolved known)
-                                    (gog-account-list)))))))
-         (labels (mapcar (lambda (account) (cons (gog-account-label account) account))
-                         accounts)))
-    (cond ((null labels) (user-error "No gog accounts configured"))
-          ((cdr labels)
-           (cdr (assoc (completing-read "Account: " labels nil t) labels)))
-          (t (cdar labels)))))
+  (gog--read-account (and (local-variable-p 'gog-mail--accounts) gog-mail--accounts)))
 
 ;;;###autoload
 (defun gog-mail-compose (account)

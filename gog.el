@@ -420,6 +420,22 @@ rejection reason in BUFFER before reporting the error."
   (or (and (consp gog--aliases) (cdr (assoc account gog--aliases)))
       account))
 
+(defun gog--read-account (known)
+  "Choose from KNOWN accounts, discovering them when KNOWN is nil."
+  (let* ((accounts (gog--wait-cancellable
+                    (lambda ()
+                      (vow-then (gog-load-aliases)
+                                (lambda (_)
+                                  (if known
+                                      (vow-resolved known)
+                                    (gog-account-list)))))))
+         (labels (mapcar (lambda (account) (cons (gog-account-label account) account))
+                         accounts)))
+    (cond ((null labels) (user-error "No gog accounts configured"))
+          ((cdr labels)
+           (cdr (assoc (completing-read "Account: " labels nil t) labels)))
+          (t (cdar labels)))))
+
 (defun gog-run-all (accounts &rest args)
   "Run gog with ARGS for each of ACCOUNTS at once.
 Return a vow for a list of (ACCOUNT . RESULT) in the order of

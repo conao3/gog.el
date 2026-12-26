@@ -217,6 +217,15 @@ threads were archived or moved to the trash after the search ran.
   "Return a vow that reads the labels of every account in ACCOUNTS."
   (vow-all (mapcar #'gog-mail-load-labels accounts)))
 
+(defun gog-mail--append-page (old page)
+  "Append PAGE to OLD, keeping the first thread for each account and ID."
+  (let ((seen (make-hash-table :test #'equal)) result)
+    (dolist (thread (append old page) (nreverse result))
+      (let ((key (gog-mail--thread-key thread)))
+        (unless (gethash key seen)
+          (puthash key t seen)
+          (push thread result))))))
+
 (vow-defun gog-mail--search (buffer &optional append)
   "Run the search of BUFFER and show the threads.
 When APPEND is non-nil, read the next page and add its threads."
@@ -252,10 +261,7 @@ When APPEND is non-nil, read the next page and add its threads."
               (pcase-let ((`(,threads ,errors ,next) (gog-mail--merge results)))
                 (setq gog-mail--threads
                       (if append
-                          (seq-uniq (append gog-mail--threads threads)
-                                    (lambda (a b)
-                                      (equal (gog-mail--thread-key a)
-                                             (gog-mail--thread-key b))))
+                          (gog-mail--append-page gog-mail--threads threads)
                         threads))
                 (setq gog-mail--errors
                       (append (and append

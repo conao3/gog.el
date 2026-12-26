@@ -914,20 +914,8 @@ For timed events, pass `--timezone' when TIMEZONE is given alone, or
 (defun gog-calendar--read-account ()
   "Return the account for a new event."
   (or gog-calendar-default-account
-      (let* ((known (and (local-variable-p 'gog-calendar--accounts) gog-calendar--accounts))
-             (accounts (gog--wait-cancellable
-                        (lambda ()
-                          (vow-then (gog-load-aliases)
-                                    (lambda (_)
-                                      (if known
-                                          (vow-resolved known)
-                                        (gog-account-list)))))))
-             (labels (mapcar (lambda (account) (cons (gog-account-label account) account))
-                             accounts)))
-        (cond ((null labels) (user-error "No gog accounts configured"))
-              ((cdr labels)
-               (cdr (assoc (completing-read "Account: " labels nil t) labels)))
-              (t (cdar labels))))))
+      (gog--read-account (and (local-variable-p 'gog-calendar--accounts)
+                              gog-calendar--accounts))))
 
 (defun gog-calendar--after-change (message &optional event)
   "Return a callback that logs MESSAGE and runs change hooks for EVENT."

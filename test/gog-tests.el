@@ -233,7 +233,7 @@
     (:equal (let ((gog-mail-prefer-html t)
                   (handle (gog-mail-dissect (gog-tests--raw))))
               (mapcar #'mm-handle-media-type (gog-mail-body-parts handle)))
-            '("text/html"))
+            (if (gog-mail--html-available-p) '("text/html") '("text/plain")))
     (:equal (let ((handle (gog-mail-dissect (gog-tests--raw))))
               (gog-mail-part-text (car (gog-mail-body-parts handle))))
             "Shall we meet at noon?\nこんにちは\n")
@@ -452,6 +452,29 @@
                       (kill-buffer))))))
             '(2 t "t-1"
                 "--gmail-no-send --json --no-input --account you@example.com gmail search --max 20 -- is:unread in:inbox"))))
+
+(cort-deftest gog-dashboard/mail-status
+  '((:equal (let ((thread (gog-mail-thread-create :labels '("STARRED")))
+                  (gog-dashboard-mail-query "is:unread OR is:starred"))
+              (list (gog-dashboard--matching-thread-p thread)
+                    (let ((gog-dashboard-mail-query "is:unread in:inbox"))
+                      (gog-dashboard--matching-thread-p thread))
+                    (progn (setf (gog-mail-thread-state thread) 'archived)
+                           (gog-dashboard--matching-thread-p thread))))
+            '(t nil nil))
+    (:equal (gog-tests--with-fake dir
+              (with-temp-buffer
+                (gog-dashboard-mode)
+                (setq gog-dashboard--accounts '("you@example.com"))
+                (cl-letf (((symbol-function 'gog-run-all)
+                           (lambda (_accounts service &rest _args)
+                             (vow-resolved
+                              (when (equal service "calendar")
+                                '(("you@example.com" gog-error "Calendar failed" 1 nil)))))))
+                  (vow-wait (gog-dashboard--load (current-buffer)) 10))
+                (and (string-search "No threads match" (buffer-string))
+                     (string-search "Calendar failed" (buffer-string)) t)))
+            t)))
 
 (cort-deftest gog/timeout
   '((:equal (gog-tests--with-fake dir
@@ -1328,7 +1351,9 @@
                           (let ((gog-mail-prefer-html t))
                             (mapcar #'mm-handle-media-type (gog-mail-body-parts handle)))))
                 (mm-destroy-parts handle)))
-            '(("text/plain") ("text/html") ("text/plain")))
+            (list '("text/plain")
+                  (if (gog-mail--html-available-p) '("text/html") '("text/plain"))
+                  '("text/plain")))
     (:equal (let* ((system-time-locale "C")
                    (future (time-add (current-time) (* 3 86400)))
                    (next-year (encode-time (list 0 0 12 15 6
@@ -1923,9 +1948,12 @@ whose autoload fails to define them."
                                (lambda (_dom) (push shr-blocked-images seen))))
                       (gog-mail--show-render)
                       (gog-mail-show-load-images))
-                    (nreverse seen))
+                    (if (gog-mail--html-available-p)
+                        (nreverse seen)
+                      (and (null seen)
+                           (string-search "built without libxml2" (buffer-string)) t)))
                 (mm-destroy-parts handle)))
-            '("." nil))))
+            (if (gog-mail--html-available-p) '("." nil) t))))
 
 (cort-deftest gog-calendar/respond-and-mutation-error
   '((:equal (gog-tests--with-fake dir
@@ -1969,9 +1997,10 @@ whose autoload fails to define them."
     (("calendar" "respond") "--status"))
   "Subcommands and flags required by `gog.el' against the real gog CLI.")
 
-(cort-deftest gog/cli-help-contract
-  '((:equal (when gog-tests--real-gog
-              (let (failures)
+(if (not gog-tests--real-gog)
+    (message "SKIPPED gog/cli-help-contract (gog executable unavailable)")
+  (cort-deftest gog/cli-help-contract
+    '((:equal (let (failures)
                 (dolist (spec gog-tests--cli-contract)
                   (let ((subcmd (car spec))
                         (flags (cdr spec)))
@@ -1984,8 +2013,8 @@ whose autoload fails to define them."
                         (dolist (flag flags)
                           (unless (string-search flag help)
                             (push (list subcmd 'missing-flag flag) failures)))))))
-                (nreverse failures)))
-            nil)))
+                (nreverse failures))
+              nil))))
 
 
 (cort-deftest gog/readme-documents-all-defcustoms

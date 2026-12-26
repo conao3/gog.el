@@ -67,7 +67,8 @@ case "$1 $2 $3" in
     cat "$here/fixtures/alias-list.json"
     ;;
   "gmail labels list") cat "$here/fixtures/labels.json" ;;
-  "gmail labels modify" | "gmail archive "* | "gmail trash "*)
+  "gmail labels modify" | "gmail archive "* | "gmail trash "* | \
+  "calendar create "* | "calendar update "* | "calendar delete "* | "calendar respond "*)
     if [ -f "$dir/mutate-exit-1" ]; then
       echo 'Backend write error' >&2
       exit 1
@@ -152,16 +153,6 @@ case "$1 $2 $3" in
   "calendar events "*) cat "$here/fixtures/events.json" ;;
   "calendar calendars "*) echo '{"calendars":[{"id":"you@example.com","summary":"Personal","accessRole":"owner"},{"id":"holidays@example.com","summary":"Holidays","accessRole":"reader"}]}' ;;
   "calendar event "*) cat "$here/fixtures/event-series.json" ;;
-  "calendar create "* | "calendar update "* | "calendar delete "* | "calendar respond "*)
-    if [ -f "$dir/mutate-exit-1" ]; then
-      echo 'Backend write error' >&2
-      exit 1
-    fi
-    if [ -f "$dir/mutate-exit-3" ]; then
-      exit 3
-    fi
-    echo '{"ok":true}'
-    ;;
   *)
     echo "fake-gog: unexpected arguments: $*" >&2
     exit 1

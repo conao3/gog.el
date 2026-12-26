@@ -63,8 +63,11 @@
 (defvar-local gog-dashboard--loading nil
   "Non-nil while the dashboard waits for gog.")
 
-(defvar-local gog-dashboard--errors nil
-  "Alist of (ACCOUNT . MESSAGE) for accounts whose requests failed.")
+(defvar-local gog-dashboard--mail-errors nil
+  "Alist of (ACCOUNT . MESSAGE) for mail or account discovery errors.")
+
+(defvar-local gog-dashboard--calendar-errors nil
+  "Alist of (ACCOUNT . MESSAGE) for calendar errors.")
 
 (defvar-keymap gog-dashboard-mode-map
   :doc "Keymap for `gog-dashboard-mode'."
@@ -141,14 +144,19 @@
 
 (defun gog-dashboard--matching-thread-p (thread)
   "Return non-nil if THREAD still matches `gog-dashboard-mail-query'."
-  (let ((case-fold-search t))
-    (and (null (gog-mail-thread-state thread))
-         (or (not (string-match-p "\\_<\\(?:is\\|label\\):unread\\_>"
-                                  gog-dashboard-mail-query))
-             (gog-mail--unread-p thread))
-         (or (not (string-match-p "\\_<\\(?:is\\|label\\):starred\\_>"
-                                  gog-dashboard-mail-query))
-             (gog-mail--starred-p thread)))))
+  (let ((query (downcase gog-dashboard-mail-query)))
+    (cond
+     ((gog-mail-thread-state thread) nil)
+     ;; Trust server matches when terms may be alternatives or negated.
+     ((string-match-p (rx (or (any "{}()\"")
+                              (seq (or string-start space) (or "-" "or " "around "))))
+                      query)
+      t)
+     (t
+      (and (or (not (string-match-p "\\_<\\(?:is\\|label\\):unread\\_>" query))
+               (gog-mail--unread-p thread))
+           (or (not (string-match-p "\\_<\\(?:is\\|label\\):starred\\_>" query))
+               (gog-mail--starred-p thread)))))))
 
 (defun gog-dashboard--render ()
   "Show the threads and events of the dashboard."
@@ -172,7 +180,7 @@
     (cond
      (gog-dashboard--threads (mapc #'gog-dashboard--thread-line gog-dashboard--threads))
      (gog-dashboard--loading (insert (propertize "  Loading...\n" 'face 'gog-mail-footer)))
-     (gog-dashboard--errors
+     (gog-dashboard--mail-errors
       (insert (propertize "  Search returned errors.\n" 'face 'gog-mail-footer)))
      (t (insert (propertize (format "  No threads match %s.\n" gog-dashboard-mail-query)
                             'face 'gog-mail-footer))))
@@ -183,9 +191,9 @@
       (dotimes (i gog-dashboard-days)
         (let ((day (gog-calendar--add-days today i)))
           (gog-calendar-insert-day day (gog-calendar-events-on gog-dashboard--events day) now))))
-    (when gog-dashboard--errors
+    (when (or gog-dashboard--mail-errors gog-dashboard--calendar-errors)
       (insert "\n")
-      (dolist (err gog-dashboard--errors)
+      (dolist (err (append gog-dashboard--mail-errors gog-dashboard--calendar-errors))
         (insert (propertize (format "%s: %s\n" (gog-account-label (car err)) (cdr err))
                             'face 'error))))
     (goto-char (point-min))
@@ -237,7 +245,8 @@
           (with-current-buffer buffer
             (setq gog-dashboard--threads threads)
             (setq gog-dashboard--events events)
-            (setq gog-dashboard--errors (append mail-errors calendar-errors))
+            (setq gog-dashboard--mail-errors mail-errors)
+            (setq gog-dashboard--calendar-errors calendar-errors)
             (setq gog-dashboard--loading nil)
             (setq mode-line-process nil)
             (gog-dashboard--render)
@@ -251,7 +260,8 @@
     (gog-clear-caches (and (local-variable-p 'gog-dashboard--accounts)
                            gog-dashboard--accounts)))
   (setq gog-dashboard--loading t)
-  (setq gog-dashboard--errors nil)
+  (setq gog-dashboard--mail-errors nil)
+  (setq gog-dashboard--calendar-errors nil)
   (setq mode-line-process ":loading")
   (gog-dashboard--render)
   (if (not (local-variable-p 'gog-dashboard--accounts))
@@ -262,7 +272,7 @@
          (gog-dashboard--revert))
        (lambda (reason)
          (setq gog-dashboard--loading nil)
-         (setq gog-dashboard--errors (list (cons "gog" (gog-error-message reason))))
+         (setq gog-dashboard--mail-errors (list (cons "gog" (gog-error-message reason))))
          (setq mode-line-process ":error")
          (gog-dashboard--render)))
     (let ((buffer (current-buffer))
