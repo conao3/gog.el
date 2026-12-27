@@ -1,0 +1,108 @@
+#+title: gog.el Reference
+#+author: conao3
+
+Detailed commands, customization, and compatibility notes. See [[file:../README.org][README.org]].
+
+| =H=                     | Switch between plain text and HTML                  |
+| =w=                     | Save the attachment at point (or press =RET= on it) |
+| =a u * + - d o W=       | Same as in the search buffer                        |
+| =r= / =R= / =f= / =c=   | Same as in the search buffer                        |
+| =g= / =C-u g=           | Read the thread again (with =C-u=, refresh caches)  |
+| =q=                     | Close the thread                                    |
+
+** Drafts
+[[file:images/draft.png]]
+
+=r= (reply), =R= (reply to all), =f= (forward) and =c= (new message) open a =message-mode= buffer with =gog-mail-draft-mode= in another window, so the thread stays visible.  Sending commands are disabled and remapped to draft saving.  The header line shows the account and whether the draft is saved.
+
+| Key                               | Command                                                   |
+|-----------------------------------+-----------------------------------------------------------|
+| =C-c C-c= / =C-c C-s= / =C-c C-d= | Save as a Gmail draft and close                           |
+| =C-x C-s=                         | Save as a Gmail draft and keep editing (not for forwards) |
+| =C-c C-k=                         | Discard                                                   |
+
+Saving again updates the same draft.  Closing an unsaved draft asks for confirmation, and if gog cannot confirm a save, the buffer stays open.  A reply quotes the message with =message-citation-line-format= and keeps the thread; a forward keeps the attachments of the original and puts the text of the buffer above it.
+
+gog sets the subject of a forward and saves a forward once.  Its =Subject:= line is therefore read-only, and =C-c C-c= is the only way to save it.  Edit a saved forward in Gmail so its attachments are preserved.
+
+Drafts are saved as plain text without attachments.  =C-c C-a= says so, and a draft whose text has MML tags such as =<#part>= outside quoted lines is not saved.  Save the draft first and attach files in Gmail.
+
+** Calendar
+[[file:images/calendar.png]]
+
+=M-x gog-calendar= shows the events of every calendar of every account for =gog-calendar-days= days, one heading per day.  Today's heading is highlighted, a line marks the current time, and events that have ended are dimmed.
+
+- An event that passes midnight appears on each of its days with the part on that day, such as =23:00-24:00= and then =00:00-01:30=.
+- An event that several accounts or calendars have (the same iCalendar UID and start) is one line that lists its accounts.  Commands act on the first account shown, which is the one that owns its calendar if there is one, then one that can change it.
+- The title of an event that you declined is struck through, and =?= marks an invitation that waits for your answer.
+
+| Key           | Command                                            |
+|---------------+----------------------------------------------------|
+| =n= / =p=     | Next or previous event                             |
+| =f= / =b=     | Next or previous =gog-calendar-days= days          |
+| =.=           | Today                                              |
+| =j=           | Go to a date                                       |
+| =RET=         | Show the details of the event                      |
+| =c=           | Create an event                                    |
+| =e=           | Change the title, time or location                 |
+| =d=           | Delete the event                                   |
+| =R=           | Answer the invitation                              |
+| =o=           | Open in Google Calendar in a browser               |
+| =W=           | Copy the Google Calendar event link                |
+| =g= / =C-u g= | Read the events again (with =C-u=, refresh caches) |
+| =q=           | Quit                                               |
+
+For an event of a series, =e= and =d= ask for the scope: =single= (this event), =future= (this and the following events) or =all= (every event of the series).  A new time for =all= keeps the day of the first event.  A move to another day, or between timed and all-day, is offered only for =single=.  When the event has other attendees, =e= and =d= also ask whether to notify them.  =e=, =d= and =R= refuse events of calendars that the account can only read.
+
+** Dashboard
+=M-x gog-dashboard= shows the threads of =gog-dashboard-mail-query= and the events of the next =gog-dashboard-days= days.  =n= and =p= move between threads and events, and =C-u g= clears cached aliases, labels and calendars before reloading.  =m= starts a search and =C= opens the calendar.  The other keys follow the line at point:
+
+| Key         | On a thread line             | On an event line            |
+|-------------+------------------------------+-----------------------------|
+| =RET=       | Open the thread              | Show the details            |
+| =c=         | New message                  | Create an event             |
+| =R=         | Reply to all                 | Answer the invitation       |
+| =d=         | Move to the trash            | Delete the event            |
+| =e=         |                              | Change the event            |
+| =o= / =W=   | Open or copy the Gmail link  | Open or copy the event link |
+| =a u * + -= | Same as in the search buffer |                             |
+| =r= / =f=   | Reply or forward             |                             |
+
+** Bookmarks
+=C-x r m= in a search, thread, calendar or dashboard buffer makes a bookmark that opens it again.
+
+* Customize
+- =gog-program=: the gog executable (default ="gog"=).
+- =gog-process-timeout=: maximum seconds to wait for a gog command, or =nil= for no limit (default 30).
+- =gog-process-max=: maximum number of concurrent gog child processes (default 6).
+- =gog-accounts=: the accounts to read, as gog aliases or addresses.  When nil, every account in =gog auth list=.
+- =gog-mail-search-max=: threads per account and page (default 50).
+- =gog-mail-saved-searches=: names offered by =gog-mail=.
+- =gog-mail-mark-read-on-open=: mark a thread as read when it is opened (default t).
+- =gog-mail-prefer-html=: show the HTML part of a message instead of the plain text part.
+- =gog-mail-cited-lines-max=, =gog-mail-cited-lines-shown=: quotes longer than the first are folded to the second.
+- =gog-mail-hidden-labels=: Gmail label IDs that the lists do not show.
+- =gog-calendar-days=: days in the calendar buffer (default 7).  The week starts on =calendar-week-start-day=.
+- =gog-calendar-max-events=: maximum events read from each account for a date range (default 250).
+- =gog-calendar-default-account=: account of new events.  When nil, ask.
+- =gog-calendar-timezone=: IANA timezone for new timed events, or nil to detect the local timezone.
+- =gog-dashboard-mail-query=, =gog-dashboard-mail-max=, =gog-dashboard-days=: what the dashboard shows.
+
+* Compatibility
+gog.el needs Emacs 31.1 or later.  These names stay backward compatible, so bookmarks and configuration keep working:
+
+- The bookmark handlers =gog-mail-bookmark-jump=, =gog-mail-show-bookmark-jump=, =gog-calendar-bookmark-jump= and =gog-dashboard-bookmark-jump=, and the record keys =query=, =account=, =thread-id= and =subject=.
+- The names of the user options under Customize.
+- The argument of =gog-mail-thread-change-functions=, one =gog-mail-thread=.
+
+Names with two hyphens, such as =gog-mail--threads=, are private and may change.
+
+* Contribution
+Development uses [[https://nixos.org][Nix]], [[https://github.com/conao3/keg.el][keg]] and [[https://github.com/conao3/rust-elsmith][elsmith]].  The unit test suite uses =test/fake-gog= and does not contact Google accounts.
+
+#+begin_src shell
+  nix develop                       # Enter the development shell
+  make check                        # Run lint, test and version-check
+  nix build                         # Build the Emacs wrapper package
+  nix fmt                           # Format the Nix files
+#+end_src
