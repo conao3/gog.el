@@ -4,7 +4,7 @@ PACKAGE_NAME := gog
 EMACS ?= emacs
 ELSMITH ?= elsmith
 VOW_URL := https://github.com/conao3/vow.el
-VOW_REV := 82b8e2a3975fc4f51d7142fa72aeaecc3ba61c0e
+VOW_REV := fa28b943e8cdabd9b7a5b47bad139923617d6d70
 SRCS := $(filter-out %-autoloads.el,$(wildcard *.el))
 
 .PHONY: all
