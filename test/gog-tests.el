@@ -2017,11 +2017,13 @@ whose autoload fails to define them."
               nil))))
 
 
-(cort-deftest gog/readme-documents-all-defcustoms
+(cort-deftest gog/documentation-documents-all-defcustoms
   '((:equal (let* ((root (expand-file-name ".." gog-tests--directory))
-                   (readme (with-temp-buffer
-                             (insert-file-contents (expand-file-name "README.org" root))
-                             (buffer-string)))
+                   (docs (mapcar (lambda (file)
+                                   (with-temp-buffer
+                                     (insert-file-contents (expand-file-name file root))
+                                     (buffer-string)))
+                                 '("README.org" "docs/reference.org")))
                    (missing nil))
               (dolist (file (directory-files root nil "\\`gog\\(?:-[a-z]+\\)*\\.el\\'"))
                 (with-temp-buffer
@@ -2029,7 +2031,9 @@ whose autoload fails to define them."
                   (goto-char (point-min))
                   (while (re-search-forward "^(defcustom \\([^ \t\n]+\\)" nil t)
                     (let ((sym (match-string 1)))
-                      (unless (string-search (format "=%s=" sym) readme)
+                      (unless (cl-some (lambda (doc)
+                                         (string-search (format "=%s=" sym) doc))
+                                       docs)
                         (push sym missing))))))
               (nreverse missing))
             nil)))
